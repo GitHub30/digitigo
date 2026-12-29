@@ -91,8 +91,8 @@ th { text-align: left; font-weight: 600; }
 .list tbody tr:hover { background: color-mix(in srgb, var(--link) 6%, transparent); }
 .number { text-align: right !important; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .nowrap { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.uri { max-width: 480px; min-width: 220px; }
-.uri code { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uri { min-width: 240px; }
+.uri code { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .fields, .steps { width: 100%; background: var(--surface); border: 1px solid var(--line); }
 .fields th, .fields td, .steps th, .steps td { padding: 6px 12px; border-top: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
 .fields th { width: 180px; color: var(--muted); }

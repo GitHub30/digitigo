@@ -11,7 +11,7 @@
   <td class="nowrap"><a href="<?= $this->url('http_detail', ['id' => $log['id']]) ?>"><?= $this->timeHtml($log['created_at'], true) ?></a></td>
   <td><?= $this->provider($log['provider']) ?></td>
   <td><code><?= $this->e($log['action']) ?></code></td>
-  <td class="uri"><code title="<?= $this->e($log['uri']) ?>"><b><?= $this->e($log['method']) ?></b> <?= $this->e($log['uri']) ?></code></td>
+  <td class="uri"><code title="<?= $this->e($log['uri']) ?>"><b><?= $this->e($log['method']) ?></b> <?= str_replace('/', '/<wbr>', $this->e($log['uri'])) ?></code></td>
   <td><?= $this->resultHtml($log) ?></td>
   <td><?= $this->orderHtml($log['order_id']) ?></td>
   <td class="number"><?= $log['duration_ms'] === null ? '—' : $log['duration_ms'] . ' ms' ?></td>

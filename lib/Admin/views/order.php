@@ -10,6 +10,7 @@ $isOpen = in_array($latest['status'], \CertMock\Orders::OPEN, true);
 $requestTypes = ['new_request' => '新規注文', 'reissue' => '再発行', 'revoke' => '失効'];
 $pendingRequests = array_filter($requests, static fn (array $request): bool => $request['status'] === 'pending');
 $approvedDomains = count(array_filter($dcv, static fn (array $row): bool => $row['status'] === 'approved'));
+$isValidated = $approvedDomains === count($dcv) && $order['org_status'] !== 'pending';
 ?>
 <table class="fields">
   <tr><th scope="row">状態</th><td><?= $this->statusHtml($order['status']) ?></td></tr>
@@ -79,9 +80,9 @@ $approvedDomains = count(array_filter($dcv, static fn (array $row): bool => $row
 <?php if ($latest['status'] === 'needs_approval') : ?>
 承認されると、審査が始まります。
 <?php elseif ($latest['auto_issue_at'] !== null) : ?>
-<?= $this->timeHtml($latest['auto_issue_at']) ?>（あと <?= max(0, $latest['auto_issue_at'] - time()) ?> 秒）を過ぎると、残りの手続きを完了したものとして自動で発行します。
+<?= $this->timeHtml($latest['auto_issue_at']) ?>（あと <?= max(0, $latest['auto_issue_at'] - time()) ?> 秒）を過ぎると、<?= $isValidated ? '' : '残りの手続きを完了したものとして' ?>自動で発行します。
 <?php else : ?>
-自動では発行されない設定です。下のボタンか、個別の認証の完了によって発行されます。
+自動では発行されない設定です。下のボタン<?= $isValidated ? '' : 'か、個別の認証の完了' ?>によって発行されます。
 <?php endif ?>
 </p>
 <div class="actions">
