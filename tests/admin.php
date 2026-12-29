@@ -114,6 +114,23 @@ return [
         same(403, $mock->send('POST', dirname($mock->url) . '/admin.php', 'action=clear_orders&csrf=', $headers)->status);
     },
 
+    '初期設定では、管理画面で操作するまで発行されない' => function (Mock $mock, ?Server $server): void {
+        if ($server === null) {
+            throw new Skipped('動作中のサーバーの設定は変えられている可能性がある');
+        }
+        $fresh = new Mock("{$server->url}/index.cgi"); // ほかのテストは foo/bar を使うので、設定を保存したことがない
+        $orders = [$fresh->sectigoOrder(['product' => 488, 'csr' => csr('manual.example.com')])];
+        foreach (['ssl_dv_geotrust', 'ssl_basic', 'ssl_ev_basic'] as $product) {
+            $orders[] = $fresh->digicertOrder($product, ['manual.example.com'], ['skip_approval' => true])['id'];
+        }
+        foreach ($orders as $order) {
+            $page = $fresh->admin(['page' => 'order', 'id' => $order])->body;
+            contains('下のボタンを押すと発行します', $page);
+            check(strpos($page, '自動で発行します') === false, "注文 {$order} は自動で発行される");
+            contains('発行済み', $fresh->press('issue', $order));
+        }
+    },
+
     '設定の誤りは保存されない' => function (Mock $mock): void {
         $reply = $mock->adminPost('save_settings', ['issue_delay_dv' => 'abc', 'max_cert_days' => '10', 'log_limit' => '10']);
         same(400, $reply->status);

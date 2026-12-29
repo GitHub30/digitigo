@@ -55,7 +55,7 @@ foreach ($tests as $name => $test) {
     }
 }
 if ($server === null) {
-    $mock->settings(['issue_delay_dv' => '10', 'issue_delay_ov' => '30', 'issue_delay_ev' => '60']);
+    $mock->settings();
 } elseif ($server->errors() !== '') {
     $failures++;
     echo "NG  サーバーで PHP の警告やエラーが発生しました\n", $server->errors();

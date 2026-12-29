@@ -159,7 +159,7 @@ final class Server
 final class Mock
 {
     private const CSRF = '0123456789abcdef0123456789abcdef';
-    /** テストの間に勝手に発行されないよう、自動発行は止めておく */
+    /** 設定の初期値 */
     private const SETTINGS = [
         'issue_delay_dv' => '', 'issue_delay_ov' => '', 'issue_delay_ev' => '', 'max_cert_days' => '199', 'log_limit' => '5000',
         'sectigo_login' => '', 'sectigo_password' => '', 'sectigo_require_https' => '0', 'sectigo_dv_requires_org' => '1',

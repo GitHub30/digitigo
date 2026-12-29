@@ -9,9 +9,9 @@ final class Settings
     /** 設定名 => 初期値 */
     public const DEFAULTS = [
         // 受付（承認）から自動発行までの秒数。空なら自動発行せず、admin.php の操作を待つ
-        'issue_delay_dv' => '10',
-        'issue_delay_ov' => '30',
-        'issue_delay_ev' => '60',
+        'issue_delay_dv' => '',
+        'issue_delay_ov' => '',
+        'issue_delay_ev' => '',
         // 証明書 1 枚の最大有効日数（2026 年の業界上限に合わせた両社の上限値）
         'max_cert_days' => '199',
         // HTTP ログの保存件数

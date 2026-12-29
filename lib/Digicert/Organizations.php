@@ -22,6 +22,8 @@ final class Organizations extends Handler
     ];
     /** 応答に含める項目の順序 */
     private const ADDRESS = ['address', 'address2', 'zip', 'city', 'state', 'country', 'telephone'];
+    /** 注文とは別に提出された認証が完了するまでの秒数（自動発行までの秒数が設定されていればそちらを使う） */
+    private const VALIDATION_DELAYS = ['ov' => 30, 'ev' => 60];
     /** 知らない ID が注文に指定されたときの仮の住所 */
     private const PLACEHOLDER = [
         'address' => '1-1-1 Marunouchi', 'city' => 'Chiyoda-ku', 'state' => 'Tokyo', 'zip' => '100-0005',
@@ -38,7 +40,7 @@ final class Organizations extends Handler
         [$organization] = $this->register(
             $values,
             $contacts + $verified,
-            $validations,
+            $this->completions($validations, false),
             $input->bool('skip_duplicate_org_check')
         );
         return Response::json(['id' => $organization['id']], 201);
@@ -78,7 +80,7 @@ final class Organizations extends Handler
             $input->missing('validations');
         }
         $input->check();
-        $this->save($organization, $verified, $validations);
+        $this->save($organization, $verified, $this->completions($validations, false));
         return self::noContent();
     }
 
@@ -129,7 +131,7 @@ final class Organizations extends Handler
         }
         $input->check();
 
-        $submitted = $validation === 'ev' ? ['ov', 'ev'] : ['ov'];
+        $submitted = $this->completions($validation === 'ev' ? ['ov', 'ev'] : ['ov'], true);
         if ($existing !== null) {
             return [$this->save($existing, $contacts, $submitted), false];
         }
@@ -271,7 +273,7 @@ final class Organizations extends Handler
      *
      * @param array<string,mixed> $values
      * @param array<string,mixed> $contacts
-     * @param array<int,string> $validations 認証に提出する種別
+     * @param array<string,int|null> $validations 認証に提出する種別 => 完了する時刻
      * @return array{0:array<string,mixed>, 1:bool} [組織, 新しく登録したか]
      */
     private function register(array $values, array $contacts, array $validations, bool $force): array
@@ -292,27 +294,38 @@ final class Organizations extends Handler
     }
 
     /**
+     * 認証が完了する時刻を決める。
+     *
+     * @param array<int,string> $types 認証に提出する種別
+     * @param bool $withOrder 注文に伴う提出か。自動発行しない設定なら、注文の組織認証と同時に完了する（時刻は null）
+     * @return array<string,int|null> 種別 => 時刻
+     */
+    private function completions(array $types, bool $withOrder): array
+    {
+        $completions = [];
+        foreach ($types as $type) {
+            $delay = $this->app->settings->issueDelay($type) ?? ($withOrder ? null : self::VALIDATION_DELAYS[$type]);
+            if ($this->app->settings->enabled('digicert_prevalidated')) {
+                $delay = 0;
+            }
+            $completions[$type] = $delay === null ? null : time() + $delay;
+        }
+        return $completions;
+    }
+
+    /**
      * 連絡先を差し替え、まだ提出されていない種別を認証に提出する。
-     * 認証は、注文と同じ待ち時間が過ぎると完了する。
      *
      * @param array<string,mixed> $row
      * @param array<string,mixed> $contacts
-     * @param array<int,string> $validations
+     * @param array<string,int|null> $validations 種別 => 完了する時刻
      * @return array<string,mixed>
      */
     private function save(array $row, array $contacts, array $validations): array
     {
-        $completions = self::decode($row['validations']);
-        foreach ($validations as $type) {
-            if (!array_key_exists($type, $completions)) {
-                $isPrevalidated = $this->app->settings->enabled('digicert_prevalidated');
-                $delay = $isPrevalidated ? 0 : $this->app->settings->issueDelay($type);
-                $completions[$type] = $delay === null ? null : time() + $delay;
-            }
-        }
         $this->app->db->update('organizations', $row['id'], [
             'contacts' => Log::json($contacts + self::decode($row['contacts'])),
-            'validations' => Log::json($completions),
+            'validations' => Log::json(self::decode($row['validations']) + $validations),
         ]);
         return $this->find($row['id']);
     }

@@ -13,10 +13,10 @@ $switch = fn (string $name, string $label, string $note = ''): string =>
 
 <fieldset>
 <legend>発行</legend>
-<p>審査に入ってから自動で発行するまでの秒数です。空にすると自動では発行せず、注文の画面での操作か、API による認証の完了を待ちます。</p>
-<?= $number('issue_delay_dv', 'DV', '秒') ?>
-<?= $number('issue_delay_ov', 'OV', '秒') ?>
-<?= $number('issue_delay_ev', 'EV', '秒') ?>
+<p>秒数が空なら、注文の画面で操作するか、API による認証が完了するまで発行しません。入力すると、審査に入ってからその時間が過ぎたときに自動で発行します。</p>
+<?= $number('issue_delay_dv', 'DV', '秒後に自動で発行する') ?>
+<?= $number('issue_delay_ov', 'OV', '秒後に自動で発行する') ?>
+<?= $number('issue_delay_ev', 'EV', '秒後に自動で発行する') ?>
 <?= $number('max_cert_days', '証明書の最大有効日数', '日（契約期間がこれより長い場合は、この日数で発行します）') ?>
 </fieldset>
 

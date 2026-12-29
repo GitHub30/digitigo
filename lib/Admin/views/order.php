@@ -82,7 +82,7 @@ $isValidated = $approvedDomains === count($dcv) && $order['org_status'] !== 'pen
 <?php elseif ($latest['auto_issue_at'] !== null) : ?>
 <?= $this->timeHtml($latest['auto_issue_at']) ?>（あと <?= max(0, $latest['auto_issue_at'] - time()) ?> 秒）を過ぎると、<?= $isValidated ? '' : '残りの手続きを完了したものとして' ?>自動で発行します。
 <?php else : ?>
-自動では発行されない設定です。下のボタン<?= $isValidated ? '' : 'か、個別の認証の完了' ?>によって発行されます。
+下のボタンを押すと発行します。<?= $isValidated ? '' : '残りの認証を 1 つずつ完了にした場合も、すべて済んだ時点で発行します。' ?>
 <?php endif ?>
 </p>
 <div class="actions">

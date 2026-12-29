@@ -35,7 +35,7 @@ return [
         contains('発行済み', $mock->press('approve_domain', $order));
     },
 
-    '時間がたつと、自動で発行される' => function (Mock $mock): void {
+    '設定した時間がたつと、自動で発行される' => function (Mock $mock): void {
         $mock->settings(['issue_delay_dv' => '1']);
         $order = $mock->sectigoOrder(['product' => 488, 'csr' => csr('auto.example.com')]);
         $collect = ['orderNumber' => $order, 'queryType' => 0];
