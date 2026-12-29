@@ -19,7 +19,7 @@
 <p class="copyable"><?= $this->copyHtml($url) ?></p>
 <?php endforeach ?>
 <?php if ($endpoints === []) : ?>
-<p class="empty">admin.php と同じ階層に、API の入口になるファイル（index.cgi など）が見つかりません。</p>
+<p class="empty">この管理画面と同じ階層に、API の入口になるファイル（index.cgi など）が見つかりません。</p>
 <?php endif ?>
 </section>
 

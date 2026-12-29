@@ -1,6 +1,6 @@
 # Apache 用の設定。
 
-# index.cgi の 1 行目（#!/usr/bin/env php）を、mod_php がレスポンスの先頭に出力してしまうのを防ぐ
+# index.cgi と admin.php の 1 行目（#!/usr/bin/env php）を、mod_php がレスポンスの先頭に出力してしまうのを防ぐ
 <IfModule mod_php.c>
   php_value output_buffering 4096
 </IfModule>
@@ -13,9 +13,10 @@
 #AddHandler cgi-script .cgi
 
 # 管理画面には認証機能がない。他の人が接続できる場所に置く場合は、コメントを外して制限する
-#<Files "admin.php">
+# （admin.php を admin.cgi 以外の名前に変えた場合は、その名前に合わせること）
+#<FilesMatch "^admin\.(php|cgi)$">
 #  AuthType Basic
 #  AuthName "Certificate API mock"
 #  AuthUserFile /path/to/.htpasswd
 #  Require valid-user
-#</Files>
+#</FilesMatch>

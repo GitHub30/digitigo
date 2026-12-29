@@ -57,7 +57,8 @@ final class App
               POST $base/order/certificate/ssl_basic
               GET  $base/order/certificate/{order_id}
 
-            Open admin.php in the same directory to see the request logs and control the orders.
+            Open the admin page (admin.php, unless you renamed it) in the same directory to see the
+            request logs and control the orders.
 
             TEXT);
     }

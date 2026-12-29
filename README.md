@@ -137,15 +137,21 @@ DigiCert では、`skip_approval` を指定しない注文、再発行、失効�
 
 `router.php` は内蔵サーバー（`php -S`）用、`tests/` はテスト用なので、なくても動きます。
 
-`index.cgi` は `index.php`、`mock.php`、`dummy.cgi` などに変えられます。`lib/` と同じ階層にあれば、コピーでもシンボリックリンクでもかまいません。
+`index.cgi` は `index.php`、`mock.php`、`dummy.cgi` などに、`admin.php` は `admin.cgi` などに、名前を変えられます。`lib/` と同じ階層にあれば、コピーでもシンボリックリンクでもかまいません。
 
 ### Apache で CGI として動かす
 
-`index.cgi` に実行権限を付け、`.cgi` を CGI として実行するように設定します。
+`admin.php` の名前を `admin.cgi` に変え、`index.cgi` とともに実行権限を付けます。
 
 ```bash
-chmod 755 index.cgi
+mv admin.php admin.cgi
 ```
+
+```bash
+chmod 755 index.cgi admin.cgi
+```
+
+`.cgi` を CGI として実行するように設定します。
 
 ```apache
 <Directory "/var/www/html/foo/bar">
@@ -155,9 +161,7 @@ chmod 755 index.cgi
 </Directory>
 ```
 
-`admin.php` は mod_php か PHP-FPM で動かす前提です。CGI で動かすには、`admin.cgi` などに名前を変え、1 行目に `#!/usr/bin/env php` を加えて実行権限を付けてください。
-
-どちらも同じ OS のユーザーで動くようにしてください。データベースは、作成したユーザーしか読み書きできません。
+管理画面だけを mod_php や PHP-FPM で動かすなら、名前は `admin.php` のままにします。その場合も、`index.cgi` と同じ OS のユーザーで動くようにしてください。データベースは、作成したユーザーしか読み書きできません。
 
 ### Apache の mod_php や PHP-FPM で動かす
 
@@ -182,7 +186,7 @@ location ~ ^(/foo/bar/[^/]+\.(?:php|cgi))(/.*)?$ {
 
 ### 公開範囲を制限する
 
-- **`admin.php` には認証機能がありません。** 他の人が接続できる場所に置くときは、Basic 認証や接続元の制限をかけてください。`.htaccess` に Basic 認証の例があります。
+- **`admin.php` には認証機能がありません。** 他の人が接続できる場所に置くときは、Basic 認証や接続元の制限をかけてください。`.htaccess` に Basic 認証の例があります。例の対象は `admin.php` と `admin.cgi` なので、ほかの名前に変えた場合は書き換えてください。
 - `data/` にはログとモック認証局の秘密鍵、`lib/` にはソースコードが入っています。Apache では付属の `.htaccess` が接続を拒否しますが、`AllowOverride None` の場合は効きません。サーバーの設定で拒否してください。
 
 ```apache
@@ -303,13 +307,13 @@ loginPassword、API キー、Cookie、カード番号などは、伏せ字にし
 ## うまく動かないとき
 
 **応答の先頭に `#!/usr/bin/env php` が付く**
-mod_php か PHP-FPM で、出力バッファーが無効になっています。`php.ini` で `output_buffering = 4096` を設定するか、`index.cgi` の 1 行目を削除してください。CGI として動かさないなら、1 行目は不要です。
+mod_php か PHP-FPM で、出力バッファーが無効になっています。`php.ini` で `output_buffering = 4096` を設定するか、`index.cgi` と `admin.php` の 1 行目を削除してください。CGI として動かさないなら、1 行目は不要です。
 
 **`.cgi` の中身がそのまま表示される、またはダウンロードされる**
 Web サーバーが `.cgi` を実行していません。「Web サーバーに設置する」の設定を確認するか、名前を `index.php` に変えてください。
 
 **CGI で 500 Internal Server Error になる**
-`index.cgi` に実行権限があるか確認してください。Web サーバーから `php` が見つからない場合は、1 行目を `#!/usr/bin/php` のような絶対パスに変えてください。
+`index.cgi` と `admin.cgi` に実行権限があるか確認してください。Web サーバーから `php` が見つからない場合は、1 行目を `#!/usr/bin/php` のような絶対パスに変えてください。
 
 **データが消える、管理画面に一時ディレクトリの警告が出る**
 `data/` に書き込めないため、一時ディレクトリに保存しています。`data/` を Web サーバーの実行ユーザーが書き込めるようにしてください。
@@ -329,6 +333,12 @@ php tests/run.php
 
 ```bash
 php tests/run.php http://localhost/foo/bar/index.cgi
+```
+
+管理画面の名前を変えている場合は、その名前も指定します。
+
+```bash
+php tests/run.php http://localhost/foo/bar/index.cgi admin.cgi
 ```
 
 PHP 7.4、8.3、8.5 の内蔵サーバーと、PHP 8.3 を使った Apache（CGI、mod_php、PHP-FPM、php-cgi）、nginx と PHP-FPM で確認しています。Windows では確認していません。

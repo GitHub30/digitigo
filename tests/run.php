@@ -2,9 +2,11 @@
 /*
  * モックサーバーの結合テスト。
  *
- *   php tests/run.php          一時ディレクトリに複製したモックを、PHP の内蔵サーバーで動かしてテストする
- *   php tests/run.php <URL>    動作中のモックをテストする。例: http://localhost/foo/bar/index.cgi
- *                              設定を初期値に戻し、テスト用の注文を追加するので、専用の環境で実行すること
+ *   php tests/run.php
+ *       一時ディレクトリに複製したモックを、PHP の内蔵サーバーで動かしてテストする
+ *   php tests/run.php <URL> [管理画面のファイル名]
+ *       動作中のモックをテストする。例: http://localhost/foo/bar/index.cgi admin.cgi
+ *       設定を初期値に戻し、テスト用の注文を追加するので、専用の環境で実行すること
  */
 declare(strict_types=1);
 
@@ -24,7 +26,7 @@ require __DIR__ . '/support.php';
 
 $url = $argv[1] ?? '';
 $server = $url === '' ? new Server() : null;
-$mock = new Mock($server !== null ? $server->url . '/foo/bar/index.cgi' : $url);
+$mock = new Mock($server !== null ? $server->url . '/foo/bar/index.cgi' : $url, $argv[2] ?? 'admin.php');
 
 $tests = [];
 foreach (['routing', 'sectigo', 'digicert', 'admin'] as $group) {

@@ -111,7 +111,7 @@ return [
     'CSRF トークンがなければ操作できない' => function (Mock $mock): void {
         same(403, $mock->adminPost('clear_orders', [], 'wrong')->status);
         $headers = ['Content-Type: application/x-www-form-urlencoded'];
-        same(403, $mock->send('POST', dirname($mock->url) . '/admin.php', 'action=clear_orders&csrf=', $headers)->status);
+        same(403, $mock->send('POST', $mock->adminUrl, 'action=clear_orders&csrf=', $headers)->status);
     },
 
     '初期設定では、管理画面で操作するまで発行されない' => function (Mock $mock, ?Server $server): void {

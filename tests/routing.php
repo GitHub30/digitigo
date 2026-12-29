@@ -15,6 +15,14 @@ return [
                 contains("{$renamed->url}/!AutoApplySSL", $renamed->send('GET', $renamed->url)->body);
                 contains($renamed->url, $renamed->admin()->body);
             }
+            foreach (['admin.php', 'admin.cgi'] as $file) {
+                $renamed = new Mock("$directory/index.cgi", $file);
+                $page = $renamed->admin();
+                same([200, '<!DOCTYPE html>'], [$page->status, $page->lines()[0]], $renamed->adminUrl);
+                contains($renamed->url, $page->body);
+                $order = $renamed->sectigoOrder(['product' => 488, 'csr' => csr('renamed.example.com')]);
+                contains('発行済み', $renamed->press('issue', $order));
+            }
         }
     },
 

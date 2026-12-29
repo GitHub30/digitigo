@@ -102,6 +102,7 @@ final class Server
             foreach (['index.php', 'mock.php', 'dummy.cgi'] as $file) {
                 copy(dirname(__DIR__) . '/index.cgi', "$dir/$file");
             }
+            copy(dirname(__DIR__) . '/admin.php', "$dir/admin.cgi");
         }
         $socket = stream_socket_server('tcp://127.0.0.1:0');
         $address = (string) stream_socket_get_name($socket, false);
@@ -175,10 +176,13 @@ final class Mock
 
     /** API の URL。例: http://localhost/foo/bar/index.cgi */
     public string $url;
+    /** 管理画面の URL */
+    public string $adminUrl;
 
-    public function __construct(string $url)
+    public function __construct(string $url, string $adminFile = 'admin.php')
     {
         $this->url = rtrim($url, '/');
+        $this->adminUrl = dirname($this->url) . "/$adminFile";
     }
 
     /** @param array<int,string> $headers */
@@ -276,7 +280,7 @@ final class Mock
     /** 管理画面のページを開く。 @param array<string,string|int> $query */
     public function admin(array $query = []): Reply
     {
-        return $this->send('GET', dirname($this->url) . '/admin.php?' . http_build_query($query));
+        return $this->send('GET', "{$this->adminUrl}?" . http_build_query($query));
     }
 
     /**
@@ -288,7 +292,7 @@ final class Mock
     {
         return $this->send(
             'POST',
-            dirname($this->url) . '/admin.php',
+            $this->adminUrl,
             http_build_query(['action' => $action, 'csrf' => $csrf] + $fields),
             ['Content-Type: application/x-www-form-urlencoded', 'Cookie: certmock_csrf=' . self::CSRF]
         );
