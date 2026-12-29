@@ -1,0 +1,160 @@
+<?php
+declare(strict_types=1);
+
+namespace CertMock\Http;
+
+/**
+ * 受信した HTTP リクエスト。
+ *
+ * mod_php / PHP-FPM / php-cgi / php -S に加え、shebang 経由の CGI（PHP CLI）でも同じ値になるように、
+ * CLI では環境変数と標準入力から自前で組み立てる。
+ */
+final class Request
+{
+    public string $method;
+    /** リクエスト行の URI（クエリ文字列を含む） */
+    public string $uri;
+    /** エントリースクリプトより後ろのパス。例: /order/certificate/ssl_basic */
+    public string $path;
+    /** エントリースクリプトの URL パス。例: /foo/bar/index.cgi */
+    public string $scriptName;
+    public string $body;
+    public string $contentType;
+    public string $remoteAddr;
+    public string $host;
+    public bool $https;
+    /** @var array<string,string> 小文字のヘッダー名 => 値 */
+    public array $headers = [];
+    /** @var array<string,mixed> */
+    public array $query = [];
+    /** @var array<string,mixed> */
+    public array $post = [];
+    /** @var array<string,string> */
+    public array $cookies = [];
+
+    public static function capture(): self
+    {
+        $isCli = PHP_SAPI === 'cli';
+        // CLI は SCRIPT_NAME などを自分の値で上書きするので、Web サーバーが渡した環境変数を優先する。
+        $server = $isCli ? getenv() + $_SERVER : $_SERVER;
+
+        $r = new self();
+        $r->method = strtoupper((string) ($server['REQUEST_METHOD'] ?? 'GET'));
+        $r->headers = self::readHeaders($server);
+        $r->contentType = (string) ($r->headers['content-type'] ?? '');
+        $r->remoteAddr = (string) ($server['REMOTE_ADDR'] ?? '');
+        $r->host = (string) ($r->headers['host'] ?? $server['SERVER_NAME'] ?? 'localhost');
+        $r->https = in_array(strtolower((string) ($server['HTTPS'] ?? '')), ['on', '1'], true)
+            || strtolower((string) ($r->headers['x-forwarded-proto'] ?? '')) === 'https';
+        $r->scriptName = (string) ($server['SCRIPT_NAME'] ?? '');
+        $r->uri = (string) ($server['REQUEST_URI']
+            ?? $r->scriptName . ($server['PATH_INFO'] ?? '') . (($server['QUERY_STRING'] ?? '') !== '' ? '?' . $server['QUERY_STRING'] : ''));
+        $r->path = self::resolvePath((string) ($server['PATH_INFO'] ?? ''), $r->uri, $r->scriptName);
+        $r->body = $isCli ? self::readStdin($server) : (string) file_get_contents('php://input');
+
+        parse_str((string) ($server['QUERY_STRING'] ?? ''), $r->query);
+        $r->parseForm($isCli);
+        foreach (explode(';', (string) ($r->headers['cookie'] ?? '')) as $pair) {
+            [$name, $value] = array_pad(explode('=', trim($pair), 2), 2, '');
+            if ($name !== '') {
+                $r->cookies[$name] = rawurldecode($value);
+            }
+        }
+        return $r;
+    }
+
+    public function header(string $name): string
+    {
+        return $this->headers[strtolower($name)] ?? '';
+    }
+
+    /**
+     * エントリースクリプトより後ろのパスを求める。
+     * スクリプト名には依存しない。PATH_INFO を渡さないサーバー設定では REQUEST_URI から割り出す。
+     */
+    public static function resolvePath(string $pathInfo, string $uri, string $scriptName): string
+    {
+        $path = $pathInfo;
+        if ($path === '') {
+            $requested = rawurldecode((string) strtok($uri, '?'));
+            $dir = rtrim(str_replace('\\', '/', dirname($scriptName)), '/');
+            if ($scriptName !== '' && strpos($requested . '/', $scriptName . '/') === 0) {
+                $path = substr($requested, strlen($scriptName));
+            } elseif (preg_match('#^.*?/[^/]+\.(?:cgi|fcgi|php\d?|phtml|pl)(/.*)?$#i', $requested, $m)) {
+                $path = $m[1] ?? '';
+            } elseif ($dir !== '' && strpos($requested, $dir . '/') === 0) {
+                $path = substr($requested, strlen($dir)); // index.php へ書き換えるだけのリライト設定
+            } else {
+                $path = $requested;
+            }
+        }
+        $path = '/' . trim((string) preg_replace('#/{2,}#', '/', $path), '/');
+        // ホスト名だけを差し替えたクライアント向けに、本物のベースパスが付いていても受け付ける。
+        return (string) preg_replace('#^/(?:services/v2|products)(?=/|$)#', '', $path) ?: '/';
+    }
+
+    /** @param array<string,mixed> $server */
+    private static function readHeaders(array $server): array
+    {
+        $headers = [];
+        foreach ($server as $key => $value) {
+            if (!is_string($value)) {
+                continue;
+            }
+            if (strncmp((string) $key, 'HTTP_', 5) === 0) {
+                $headers[strtolower(str_replace('_', '-', substr((string) $key, 5)))] = $value;
+            } elseif (($key === 'CONTENT_TYPE' || $key === 'CONTENT_LENGTH') && $value !== '') {
+                $headers[strtolower(str_replace('_', '-', $key))] = $value;
+            }
+        }
+        unset($headers['proxy']); // HTTP_PROXY（httpoxy）はリクエストヘッダーとして扱わない
+        ksort($headers);
+        return $headers;
+    }
+
+    /** CGI では Content-Length 分だけ読む（サーバーが標準入力を閉じるとは限らない）。 */
+    private static function readStdin(array $server): string
+    {
+        $length = (int) ($server['CONTENT_LENGTH'] ?? 0);
+        $chunked = stripos((string) ($server['HTTP_TRANSFER_ENCODING'] ?? ''), 'chunked') !== false;
+        if ($length <= 0 && !$chunked) {
+            return '';
+        }
+        $in = fopen('php://stdin', 'rb');
+        $body = $in === false ? '' : (string) stream_get_contents($in, $length > 0 ? $length : -1);
+        return $body;
+    }
+
+    private function parseForm(bool $isCli): void
+    {
+        if ($this->method !== 'POST') {
+            return;
+        }
+        if (stripos($this->contentType, 'multipart/form-data') === 0) {
+            // PHP の curl で CURLOPT_POSTFIELDS に配列を渡すとこの形式になる。
+            $this->post = $isCli ? self::parseMultipart($this->contentType, $this->body) : $_POST;
+            if ($this->body === '') {
+                $this->body = http_build_query($this->post); // Web の SAPI では生の本文を取得できない
+            }
+        } elseif ($this->contentType === '' || stripos($this->contentType, 'application/x-www-form-urlencoded') === 0) {
+            parse_str($this->body, $this->post);
+        }
+    }
+
+    /** @return array<string,string> */
+    private static function parseMultipart(string $contentType, string $body): array
+    {
+        if (!preg_match('/boundary=(?:"([^"]+)"|([^;]+))/i', $contentType, $m)) {
+            return [];
+        }
+        $fields = [];
+        $boundary = '--' . trim($m[1] !== '' ? $m[1] : $m[2]);
+        foreach (array_slice(explode($boundary, $body), 1) as $part) {
+            [$head, $value] = array_pad(explode("\r\n\r\n", $part, 2), 2, null);
+            if ($value !== null && preg_match('/\bname="([^"]*)"/i', $head, $n)) {
+                $fields[$n[1]] = (string) preg_replace('/\r\n$/', '', $value);
+            }
+        }
+        return $fields;
+    }
+}

@@ -1,0 +1,345 @@
+# 証明書 API モックサーバー
+
+DigiCert CertCentral Services API と Sectigo（trust-provider.com）の API の代わりに使えるモックサーバーです。DV・OV・EV 証明書の注文から、認証、発行、再発行、失効までを、認証局に接続せずに確認できます。
+
+- 2 つの API を 1 つのファイル `index.cgi` で受け付けます。ファイル名も設置場所も自由に変えられます。
+- 証明書は、送られた CSR をもとにモック認証局が実際に署名したものです。Web サーバーに設定して接続を試すこともできます。
+- `admin.php` で、リクエストとレスポンスのログ、監査ログを確認できます。審査の完了や却下、失効などの操作もできます。
+
+## すぐに試す
+
+PHP 7.4 以降と、拡張モジュールの json、openssl、pdo_sqlite が必要です。
+
+```bash
+php -S 127.0.0.1:8080 router.php
+```
+
+- API: `http://127.0.0.1:8080/index.cgi`
+- 管理画面: `http://127.0.0.1:8080/admin.php`
+
+クライアントに設定している URL を、次のように置き換えてください。どちらも同じ URL になります。
+
+| 本物の URL | モックの URL |
+| --- | --- |
+| `https://www.digicert.com/services/v2` | `http://127.0.0.1:8080/index.cgi` |
+| `https://secure.trust-provider.com/products` | `http://127.0.0.1:8080/index.cgi` |
+
+認証情報は、空でなければ何でも受け付けます（管理画面で限定できます）。
+
+### 例: Sectigo で DV 証明書を取得する
+
+```bash
+openssl req -new -newkey rsa:2048 -nodes -keyout example.key -out example.csr -subj '/CN=www.example.com'
+```
+
+```bash
+curl 'http://127.0.0.1:8080/index.cgi/!AutoApplySSL' \
+  -d loginName=test -d loginPassword=test \
+  -d product=488 -d days=365 -d serverSoftware=-1 -d dcvMethod=CNAME_CSR_HASH \
+  -d organizationName=Example -d streetAddress1=1-1-1 -d localityName=Chiyoda-ku \
+  -d postalCode=100-0001 -d countryName=JP \
+  --data-urlencode csr@example.csr
+```
+
+応答は、上から順に結果、注文番号、料金、発行までの目安（時間）です。
+
+```
+0
+100000001
+50.00
+1
+```
+
+10 秒待つと発行されるので、注文番号を指定して受け取ります。
+
+```bash
+curl 'http://127.0.0.1:8080/index.cgi/download/CollectSSL' \
+  -d loginName=test -d loginPassword=test \
+  -d orderNumber=100000001 -d queryType=1
+```
+
+### 例: DigiCert で OV 証明書を注文する
+
+```bash
+curl http://127.0.0.1:8080/index.cgi/order/certificate/ssl_basic \
+  -H 'X-DC-DEVKEY: test' -H 'Content-Type: application/json' -d @- <<JSON
+{
+  "certificate": {
+    "common_name": "www.example.com",
+    "dns_names": ["example.com"],
+    "csr": "$(awk '{printf "%s\\n", $0}' example.csr)",
+    "signature_hash": "sha256"
+  },
+  "organization": {
+    "name": "Example K.K.",
+    "address": "1-1-1 Marunouchi",
+    "city": "Chiyoda-ku",
+    "state": "Tokyo",
+    "zip": "100-0005",
+    "country": "jp",
+    "telephone": "03-1234-5678",
+    "contacts": [{
+      "contact_type": "organization_contact",
+      "first_name": "Taro",
+      "last_name": "Yamada",
+      "job_title": "Manager",
+      "telephone": "03-1234-5678",
+      "email": "taro@example.com"
+    }]
+  },
+  "order_validity": {"years": 1},
+  "dcv_method": "dns-cname-token",
+  "skip_approval": true
+}
+JSON
+```
+
+応答の `id` が注文 ID です。約 30 秒で発行され、次の 2 つで状態の確認と受け取りができます。
+
+```bash
+curl http://127.0.0.1:8080/index.cgi/order/certificate/100000002 -H 'X-DC-DEVKEY: test'
+```
+
+```bash
+curl http://127.0.0.1:8080/index.cgi/certificate/download/order/100000002/format/pem_all -H 'X-DC-DEVKEY: test'
+```
+
+## 発行までの流れ
+
+注文は「審査中」で始まり、次の時間がたつと自動で発行されます。秒数は管理画面の「設定」で変えられます。
+
+| 種別 | 自動で発行するまで |
+| --- | --- |
+| DV | 10 秒 |
+| OV | 30 秒 |
+| EV | 60 秒 |
+
+ドメイン認証と組織認証がすべて済んだときは、時間を待たずに発行します。認証は、管理画面のボタンか、DigiCert の `check-dcv` で完了にできます。モックが DNS、Web サーバー、メールを実際に確認することはありません。
+
+DigiCert では、`skip_approval` を指定しない注文、再発行、失効は承認待ちで止まります。管理画面か `PUT /request/{request_id}/status` で承認すると先へ進みます。自動で承認する設定もあります。
+
+試したい状況ごとの操作は次のとおりです。
+
+| 試したいこと | 操作 |
+| --- | --- |
+| 審査中のままにする | 「設定」で秒数を空にする |
+| すぐに発行する | 注文の画面で「すべて完了にして発行する」 |
+| 注文と同時に発行する（DigiCert） | OV・EV は「設定」で「事前に認証済みとして扱う」を有効にする。DV は `use_auth_key` と `auth_key_id`、メール以外の `dcv_method` を指定する |
+| 審査の却下、キャンセル | 注文の画面で「審査で却下する」「キャンセルする」（キャンセルは DigiCert のみ） |
+| 失効、期限切れ | 注文の画面で「失効する」「期限切れにする」 |
+| ドメイン認証の失敗（DigiCert） | 「設定」で「DCV の確認を成功させる」を外し、`check-dcv` を呼ぶ |
+| 認証情報の誤り | 「設定」で loginName と loginPassword、API キーを限定する |
+
+## Web サーバーに設置する
+
+次のファイルを、同じディレクトリに置きます。
+
+| ファイル | 役割 |
+| --- | --- |
+| `index.cgi` | API の入口 |
+| `admin.php` | 管理画面 |
+| `lib/` | 本体 |
+| `data/` | データの保存先。Web サーバーの実行ユーザーが書き込めるようにする |
+| `.htaccess`、`.user.ini` | Apache と PHP の設定 |
+
+`router.php` は内蔵サーバー（`php -S`）用、`tests/` はテスト用なので、なくても動きます。
+
+`index.cgi` は `index.php`、`mock.php`、`dummy.cgi` などに変えられます。`lib/` と同じ階層にあれば、コピーでもシンボリックリンクでもかまいません。
+
+### Apache で CGI として動かす
+
+`index.cgi` に実行権限を付け、`.cgi` を CGI として実行するように設定します。
+
+```bash
+chmod 755 index.cgi
+```
+
+```apache
+<Directory "/var/www/html/foo/bar">
+  AllowOverride All
+  Options +ExecCGI
+  AddHandler cgi-script .cgi
+</Directory>
+```
+
+`admin.php` は mod_php か PHP-FPM で動かす前提です。CGI で動かすには、`admin.cgi` などに名前を変え、1 行目に `#!/usr/bin/env php` を加えて実行権限を付けてください。
+
+どちらも同じ OS のユーザーで動くようにしてください。データベースは、作成したユーザーしか読み書きできません。
+
+### Apache の mod_php や PHP-FPM で動かす
+
+`index.cgi` の名前を `index.php` などに変えれば、ほかの `.php` と同じように動きます。`.cgi` のまま動かす場合は、`.cgi` も PHP で処理するように設定してください。PHP-FPM では、プールの設定に `security.limit_extensions = .php .cgi` も必要です。
+
+### nginx と PHP-FPM で動かす
+
+```nginx
+location ~ ^/foo/bar/(?:\.|(?:lib|data|tests)/) {
+  return 404;
+}
+location ~ ^(/foo/bar/[^/]+\.(?:php|cgi))(/.*)?$ {
+  include fastcgi_params;
+  fastcgi_param SCRIPT_FILENAME $document_root$1;
+  fastcgi_param SCRIPT_NAME $1;
+  fastcgi_param PATH_INFO $2;
+  fastcgi_pass unix:/run/php/php-fpm.sock;
+}
+```
+
+`.cgi` のまま動かす場合は、PHP-FPM のプールの設定に `security.limit_extensions = .php .cgi` を加えてください。
+
+### 公開範囲を制限する
+
+- **`admin.php` には認証機能がありません。** 他の人が接続できる場所に置くときは、Basic 認証や接続元の制限をかけてください。`.htaccess` に Basic 認証の例があります。
+- `data/` にはログとモック認証局の秘密鍵、`lib/` にはソースコードが入っています。Apache では付属の `.htaccess` が接続を拒否しますが、`AllowOverride None` の場合は効きません。サーバーの設定で拒否してください。
+
+```apache
+<DirectoryMatch "^/var/www/html/foo/bar/(data|lib|tests)(/|$)">
+  Require all denied
+</DirectoryMatch>
+```
+
+## 管理画面（admin.php）
+
+| ページ | 内容 |
+| --- | --- |
+| ダッシュボード | 接続先の URL、注文の件数、最近のログ |
+| HTTP ログ | リクエストとレスポンスのヘッダーと本文。API、結果、注文番号、キーワードで絞り込める |
+| 監査ログ | 注文、承認、認証、発行、失効など、状態を変えた操作と、その操作元（API、管理画面、自動処理） |
+| 注文 | 注文ごとの状態、ドメイン認証の内容、証明書。承認、発行、却下、失効などの操作 |
+| 設定 | 発行までの時間、認証情報の限定、モック認証局の証明書、データの削除 |
+
+loginPassword、API キー、Cookie、カード番号などは、伏せ字にして記録します。
+
+データは SQLite の `data/mock.sqlite` に保存します。保存先は環境変数 `MOCK_DATA_DIR` で変えられます。このファイルを削除すると、設定とモック認証局も含めて最初の状態に戻ります。
+
+モック認証局のルート証明書は「設定」からダウンロードできます。このモックを使える人なら誰でも、任意のドメインの証明書を発行できます。登録するのはテスト環境だけにし、本番環境や普段使う端末には登録しないでください。
+
+## 対応している API
+
+### Sectigo
+
+| パス | 内容 |
+| --- | --- |
+| `!AutoApplySSL` | 注文 |
+| `!AutoReplaceSSL` | 再発行 |
+| `download/CollectSSL` | 状態の確認、証明書の取得 |
+| `!AutoRevokeSSL` | 失効、発行前の取り下げ |
+| `!GetDCVEmailAddressList` | ドメイン認証に使えるメールアドレスの一覧 |
+| `!AutoUpdateDCV` | ドメイン認証の方法の変更 |
+| `!ResendDCVEmail` | ドメイン認証メールの再送 |
+| `!GetMDCDomainDetails` | マルチドメイン証明書の認証状況 |
+
+使える製品コードは次のとおりです。ほかの製品コードを使う場合は、`lib/Sectigo/Products.php` の表に行を足してください。
+
+| 種別 | 製品コード |
+| --- | --- |
+| DV | 488、489（ワイルドカード）、492（マルチドメイン） |
+| OV | 7、24、34、43、44、62、63、64、316、318、510、35・65・322・324・511（ワイルドカード）、335・361・512・583（マルチドメイン） |
+| EV | 337、410（マルチドメイン） |
+
+### DigiCert
+
+| メソッド | パス | 内容 |
+| --- | --- | --- |
+| POST | `order/certificate/{product_name_id}` | 注文、更新 |
+| GET | `order/certificate` | 注文の一覧 |
+| GET | `order/certificate/status-changes` | 状態が変わった注文の一覧 |
+| GET | `order/certificate/{order_id}` | 注文の情報 |
+| POST | `order/certificate/{order_id}/reissue` | 再発行 |
+| GET | `order/certificate/{order_id}/reissue` | 再発行の一覧 |
+| POST | `order/certificate/{order_id}/csr` | CSR の差し替え |
+| PUT | `order/certificate/{order_id}/resend-emails` | 認証メールの再送 |
+| PUT | `order/certificate/{order_id}/check-dcv` | ドメイン認証の確認 |
+| PUT | `order/certificate/{order_id}/dcv-method` | ドメイン認証の方法の変更 |
+| PUT | `order/certificate/{order_id}/dcv-random-value` | 認証用の値の再生成 |
+| GET | `order/certificate/{order_id}/validation` | 認証状況 |
+| PUT | `order/certificate/{order_id}/status` | 注文や再発行のキャンセル |
+| PUT | `order/certificate/{order_id}/revoke` | 注文全体の失効 |
+| PUT | `certificate/{certificate_id}/revoke` | 証明書の失効 |
+| GET | `certificate/{certificate_id}/chain` | 証明書チェーン |
+| GET | `certificate/{certificate_id}/download/platform` | ダウンロード。末尾に `/{platform}` も指定できる |
+| GET | `certificate/{certificate_id}/download/format/{format}` | 形式を指定してダウンロード |
+| GET | `certificate/download/order/{order_id}` | 注文 ID でダウンロード。末尾に `/format/{format}` も指定できる |
+| GET | `request`、`request/{request_id}` | 承認リクエストの一覧と情報 |
+| PUT | `request/{request_id}/status` | リクエストの承認、却下 |
+| GET、POST | `organization` | 組織の一覧、登録 |
+| GET | `organization/{organization_id}` | 組織の情報 |
+| GET、POST | `organization/{organization_id}/validation` | 組織認証の状況、申請 |
+| GET | `domain/{domain_id}` | ドメインの情報 |
+| POST | `domain/{domain_id}/dcv/token` | 認証用の値の再生成 |
+| PUT | `domain/{domain_id}/dcv/method` | 認証方法の変更 |
+| PUT | `domain/{domain_id}/dcv/validate-token` | ドメイン認証の確認 |
+| GET、PUT | `domain/{domain_id}/dcv/emails` | 認証メールの宛先、再送 |
+| GET | `product`、`product/{product_name_id}` | 製品の一覧と情報 |
+
+`ssl_basic`、`ssl_securesite_flex`、`ssl_ev_securesite_flex`、`ssl_dv_geotrust_flex` など 29 製品を注文できます。一覧は `GET product` か `lib/Digicert/Products.php` で確認できます。
+
+### 対応していないもの
+
+- Sectigo: 上の表にない操作。HTTP 404 を返します。
+- DigiCert: 複製証明書（duplicate）、ドメインの登録と一覧、注文のメモ、EV の承認メールの再送、ユーザーの管理、TLS 以外の証明書、XML と CSV の応答、`dcv_method` の `persistent-txt`・`dns-01`・`http-01`。対応していないパスには、HTTP 404 と `not_found|route` を返します。
+
+## 本物と違うかもしれない点
+
+仕様書に明記がないため、モックで決めた動作です。本物と食い違う可能性があるので、これらに依存する処理は本番でも確認してください。
+
+### 共通
+
+- 証明書の有効期間は、契約の残り日数と 199 日（設定で変更可）の短いほうです。契約期間は、最初の発行日から数えます。
+- 再発行しても、前の証明書は失効しません。
+- 料金はすべて架空の値です。
+
+### Sectigo
+
+- エラーは、HTTPS（-1）、GET での呼び出し（-17）、引数の名前と値（-2、-4）、認証情報（-3、-16）、残りの引数の順に調べます。空の引数は、省略したものとして扱います。
+- `days` に指定できるのは 365、730、1095、1461、1826 だけです。
+- DV でも `organizationName` などの組織情報が必要です。仕様書どおりの動作ですが、設定で省略できるようにも変えられます。
+- `www` の有無を補った名前や、ワイルドカードの元のドメインも証明書に加え、それぞれにドメイン認証を求めます。`omitAdditionalFQDN=Y` を指定すると加えません。
+- 再発行した証明書は、単一ドメインとワイルドカードでは元の注文番号で、マルチドメインでは `100000001repl#1` のような番号で取得します。
+- `!GetDCVEmailAddressList` は、admin、administrator、hostmaster、postmaster、webmaster の 5 つを返します。WHOIS のアドレスは返しません。
+
+### DigiCert
+
+- どの API キーで接続しても、同じアカウントとして扱います。
+- 登録していない `organization.id` を指定すると、仮の組織を作って受け付けます。
+- 一度認証が済んだ組織は、次の注文から組織認証を省略します。ドメイン認証は注文ごとに必要ですが、同じ注文の再発行では、認証済みのドメインを省略します。
+- 更新を受け付ける期間（期限の 90 日前から）は確認しません。
+- 次のエラーコードは文書で確認できなかったため、モックで決めたものです: `access_denied|invalid_api_key`、`order_not_eligible_for_reissue`、`order_not_eligible_for_revocation`、`certificate_not_eligible_for_revocation`、`domain_not_pending`、`not_found|` で始まるもの、`internal_server_error`。
+
+## うまく動かないとき
+
+**応答の先頭に `#!/usr/bin/env php` が付く**
+mod_php か PHP-FPM で、出力バッファーが無効になっています。`php.ini` で `output_buffering = 4096` を設定するか、`index.cgi` の 1 行目を削除してください。CGI として動かさないなら、1 行目は不要です。
+
+**`.cgi` の中身がそのまま表示される、またはダウンロードされる**
+Web サーバーが `.cgi` を実行していません。「Web サーバーに設置する」の設定を確認するか、名前を `index.php` に変えてください。
+
+**CGI で 500 Internal Server Error になる**
+`index.cgi` に実行権限があるか確認してください。Web サーバーから `php` が見つからない場合は、1 行目を `#!/usr/bin/php` のような絶対パスに変えてください。
+
+**データが消える、管理画面に一時ディレクトリの警告が出る**
+`data/` に書き込めないため、一時ディレクトリに保存しています。`data/` を Web サーバーの実行ユーザーが書き込めるようにしてください。
+
+**「mock.sqlite を読み書きできません」と表示される**
+`php -S` で試したあとに Apache で動かすなど、別のユーザーが作ったデータベースを使おうとしています。ファイルの所有者を変えるか、不要なら `data/mock.sqlite` を削除してください。
+
+## テスト
+
+`tests/run.php` は、一時ディレクトリに複製したモックを起動し、注文から失効までの動作を確かめます。
+
+```bash
+php tests/run.php
+```
+
+設置したモックを確かめるには、URL を指定します。設定を初期値に戻し、テスト用の注文を追加するので、普段の動作確認とは別の環境で実行してください。
+
+```bash
+php tests/run.php http://localhost/foo/bar/index.cgi
+```
+
+PHP 7.4、8.3、8.5 の内蔵サーバーと、PHP 8.3 を使った Apache（CGI、mod_php、PHP-FPM、php-cgi）、nginx と PHP-FPM で確認しています。Windows では確認していません。
+
+## 資料
+
+- [Sectigo の API 仕様書](https://secure.sectigo.com/api/pdf/latest/)（AutoApplySSL、AutoReplaceSSL、CollectSSL など）
+- [DigiCert CertCentral Services API](https://dev.digicert.com/certcentral-apis/services-api.html)
