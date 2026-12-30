@@ -4,6 +4,8 @@
  *
  *   php tests/run.php
  *       一時ディレクトリに複製したモックを、PHP の内蔵サーバーで動かしてテストする
+ *   php tests/run.php build/index.cgi
+ *       同じテストを、1 つのファイルにまとめた build/index.cgi に対して実行する
  *   php tests/run.php <URL>
  *       動作中のモックをテストする。例: http://localhost/foo/bar/index.cgi
  *       設定を初期値に戻し、テスト用の注文を追加するので、専用の環境で実行すること
@@ -24,12 +26,12 @@ set_error_handler(static function (int $severity, string $message, string $file,
 
 require __DIR__ . '/support.php';
 
-$url = $argv[1] ?? '';
-$server = $url === '' ? new Server() : null;
-$mock = new Mock($server !== null ? $server->url . '/foo/bar/index.cgi' : $url);
+$target = $argv[1] ?? '';
+$server = preg_match('#^https?://#i', $target) === 1 ? null : new Server($target);
+$mock = new Mock($server !== null ? $server->url . '/foo/bar/index.cgi' : $target);
 
 $tests = [];
-foreach (['routing', 'sectigo', 'digicert', 'admin'] as $group) {
+foreach (array_merge(['routing', 'sectigo', 'digicert', 'admin'], $server !== null ? ['build'] : []) as $group) {
     foreach (require __DIR__ . "/$group.php" as $name => $test) {
         $tests["$group: $name"] = $test;
     }

@@ -102,15 +102,22 @@ final class Reply
 final class Server
 {
     public string $url;
+    /** 1 つのファイルにまとめたモックをテストする場合の、そのファイル（build/index.cgi） */
+    public string $singleFile;
     private string $root;
     /** @var resource */
     private $process;
     /** server.log のうち、errors() で返し終えた長さ */
     private int $read = 0;
 
-    public function __construct()
+    /** @param string $router 内蔵サーバーに渡すファイル。$singleFile を指定したときは、index.cgi でもよい */
+    public function __construct(string $singleFile = '', string $router = 'router.php')
     {
+        check($singleFile === '' || is_file($singleFile), "{$singleFile} がありません。php build.php で作ってください");
+        $this->singleFile = $singleFile;
         $this->root = sys_get_temp_dir() . '/certmock-test-' . bin2hex(random_bytes(6));
+        mkdir($this->root, 0700);
+        copy(dirname(__DIR__) . '/router.php', "{$this->root}/router.php");
         $this->install('');
         $this->install('/foo/bar');
         $socket = stream_socket_server('tcp://127.0.0.1:0');
@@ -119,7 +126,7 @@ final class Server
         $this->url = "http://$address";
         $log = ['file', "{$this->root}/server.log", 'a'];
         $this->process = proc_open(
-            [PHP_BINARY, '-S', $address, '-t', $this->root, "{$this->root}/router.php"],
+            [PHP_BINARY, '-S', $address, '-t', $this->root, "{$this->root}/$router"],
             [['pipe', 'r'], $log, $log],
             $pipes,
             $this->root,
@@ -145,21 +152,30 @@ final class Server
     /** モックを設置する。 @param string $directory ドキュメントルートからのパス。例: /foo/bar */
     public function install(string $directory): void
     {
-        $dir = $this->root . $directory;
-        mkdir("$dir/data", 0700, true);
-        self::copy(dirname(__DIR__) . '/lib', "$dir/lib");
-        foreach (['index.cgi', 'router.php', '.htaccess'] as $file) {
-            copy(dirname(__DIR__) . "/$file", "$dir/$file");
+        $source = dirname(__DIR__);
+        $dir = $this->path($directory);
+        if ($this->singleFile === '') {
+            mkdir("$dir/data", 0700, true);
+            self::copy("$source/lib", "$dir/lib");
+            copy("$source/.htaccess", "$dir/.htaccess");
+        } elseif (!is_dir($dir)) {
+            mkdir($dir, 0700, true);
         }
-        foreach (['index.php', 'mock.php', 'dummy.cgi'] as $file) {
-            copy(dirname(__DIR__) . '/index.cgi', "$dir/$file");
+        foreach (['index.cgi', 'index.php', 'mock.php', 'dummy.cgi'] as $file) {
+            copy($this->singleFile !== '' ? $this->singleFile : "$source/index.cgi", "$dir/$file");
         }
+    }
+
+    /** ドキュメントルートからのパスを、ファイルのパスに直す。 */
+    public function path(string $path): string
+    {
+        return $this->root . $path;
     }
 
     /** ドキュメントルートからのパスにファイルを作る。ディレクトリもなければ作る。 */
     public function write(string $path, string $contents): void
     {
-        $file = $this->root . $path;
+        $file = $this->path($path);
         if (!is_dir(dirname($file))) {
             mkdir(dirname($file), 0700, true);
         }
@@ -169,7 +185,7 @@ final class Server
     /** foo/bar に設置したモックのデータベース */
     public function databaseFile(): string
     {
-        return "{$this->root}/foo/bar/data/mock.sqlite";
+        return $this->path('/foo/bar/data/.ht.mock.sqlite');
     }
 
     /**
@@ -423,7 +439,10 @@ function privateKey(string $name)
             'rsa' => ['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048],
             'weak' => ['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 1024],
         ][$name] ?? ['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1'];
-        $keys[$name] = openssl_pkey_new($type + ['config' => dirname(__DIR__) . '/lib/Pki/openssl.cnf']);
+        $file = (string) tempnam(sys_get_temp_dir(), 'key'); // OS 側の openssl.cnf に左右されないようにする
+        file_put_contents($file, "[req]\ndefault_bits=2048\ndistinguished_name=dn\n[dn]\n");
+        $keys[$name] = openssl_pkey_new($type + ['config' => $file]);
+        unlink($file);
     }
     return $keys[$name];
 }

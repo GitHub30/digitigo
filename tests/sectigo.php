@@ -50,7 +50,7 @@ return [
     },
 
     '設定した時間がたつと、自動で発行される' => function (Mock $mock): void {
-        $mock->settings(['issue_delay_dv' => '1']);
+        $mock->settings(['issue_delay_dv' => '2']); // 1 秒だと、注文の直後に秒が変わったとき、次の行で発行済みになる
         $order = $mock->sectigoOrder(['product' => 488, 'csr' => csr('auto.example.com')]);
         $collect = ['orderNumber' => $order, 'queryType' => 0];
         same(['0'], $mock->sectigo('download/CollectSSL', $collect)->lines());

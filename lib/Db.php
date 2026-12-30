@@ -32,7 +32,12 @@ final class Db
 
     public static function open(): self
     {
-        $file = self::dataDir() . '/mock.sqlite';
+        $dir = self::dataDir();
+        $file = "$dir/mock.sqlite"; // 以前の版で作ったデータベースがあれば、そのまま使う
+        if (!is_file($file)) {
+            // .htaccess が効かない設定の Apache でも、.ht で始まるファイルは初期設定で公開されない
+            $file = "$dir/.ht.mock.sqlite";
+        }
         if (is_file($file) && !(is_readable($file) && is_writable($file))) {
             // 例えば php -S で作成したデータを、別のユーザーで動く Apache から使おうとした場合
             throw new RuntimeException("$file を読み書きできません。ファイルの所有者と PHP の実行ユーザーを合わせてください。");
@@ -66,27 +71,45 @@ final class Db
             }
             return rtrim($configured, '/\\');
         }
-        $default = dirname(__DIR__) . '/data';
+        $default = CERTMOCK_DIR . '/data';
+        if (!is_file("$default/.htaccess")) {
+            self::prepare($default);
+        }
         if (is_dir($default) && is_writable($default)) {
             return $default;
         }
-        // data/ に書き込めない環境でも動くよう、設置場所ごとに固有の一時ディレクトリを使う。
-        $user = function_exists('posix_geteuid') ? (string) posix_geteuid() : get_current_user();
-        $fallback = sys_get_temp_dir() . '/certmock-' . substr(sha1(dirname(__DIR__) . "\0" . $user), 0, 16);
+        $fallback = self::fallbackDir();
         if (!is_dir($fallback)) {
             @mkdir($fallback, 0700);
         }
         clearstatcache();
         $ownedByOther = function_exists('posix_geteuid') && @fileowner($fallback) !== posix_geteuid();
         if (is_link($fallback) || $ownedByOther || !is_dir($fallback) || !is_writable($fallback)) {
-            throw new RuntimeException("データを保存できません。$default を Web サーバーの実行ユーザーが書き込めるようにしてください。");
+            throw new RuntimeException("データを保存できません。Web サーバーの実行ユーザーが書き込める $default を用意してください。");
         }
         return $fallback;
     }
 
+    /** data/ がなければ作る。公開ディレクトリの中にあるので、Web サーバーから中身を取得されないようにしておく。 */
+    private static function prepare(string $dir): void
+    {
+        @mkdir($dir, 0700);
+        if (@scandir($dir) === ['.', '..']) { // 利用者が用意した、空のディレクトリも含む
+            @file_put_contents("$dir/.htaccess", "Require all denied\n");
+            @file_put_contents("$dir/.gitignore", "*\n");
+        }
+    }
+
+    /** data/ に書き込めないときに使う一時ディレクトリ。設置場所と実行ユーザーごとに分ける。 */
+    private static function fallbackDir(): string
+    {
+        $user = function_exists('posix_geteuid') ? (string) posix_geteuid() : get_current_user();
+        return sys_get_temp_dir() . '/certmock-' . substr(sha1(CERTMOCK_DIR . "\0" . $user), 0, 16);
+    }
+
     public function isFallbackDir(): bool
     {
-        return strpos($this->file, sys_get_temp_dir() . '/certmock-') === 0;
+        return dirname($this->file) === self::fallbackDir();
     }
 
     /** @param array<int|string,mixed> $params */

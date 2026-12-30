@@ -1,3 +1,5 @@
 * text=auto
 # 改行が CRLF だと、1 行目の #!/usr/bin/env php が動かなくなる
 *.cgi text eol=lf
+# build.php が作るファイル。GitHub の差分では折りたたむ
+build/index.cgi linguist-generated

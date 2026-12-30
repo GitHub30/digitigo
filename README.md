@@ -2,7 +2,7 @@
 
 DigiCert CertCentral Services API と Sectigo（trust-provider.com）の API の代わりに使えるモックサーバーです。DV・OV・EV 証明書の注文から、認証、発行、再発行、失効までを、認証局に接続せずに確認できます。
 
-- 2 つの API と管理画面を、1 つのファイル `index.cgi` で提供します。ファイル名も設置場所も自由に変えられます。
+- 2 つの API と管理画面を、1 つのファイル [`build/index.cgi`](build/index.cgi) にまとめています。Web サーバーに置くだけで動き、ファイル名も設置場所も自由に変えられます。
 - 証明書は、送られた CSR をもとにモック認証局が実際に署名したものです。Web サーバーに設定して接続を試すこともできます。
 - 管理画面（`index.cgi/admin`）で、リクエストとレスポンスのログ、監査ログを確認できます。審査の完了や却下、失効などの操作もできます。
 
@@ -125,32 +125,32 @@ DigiCert では、`skip_approval` を指定しない注文、再発行、失効�
 
 ## Web サーバーに設置する
 
-次のファイルを、同じディレクトリに置きます。
+`build/index.cgi` を、公開するディレクトリにコピーします。必要なのはこの 1 ファイルだけです。
 
-| ファイル | 役割 |
-| --- | --- |
-| `index.cgi` | API と管理画面の入口 |
-| `lib/` | 本体 |
-| `data/` | データの保存先。Web サーバーの実行ユーザーが書き込めるようにする |
-| `.htaccess`、`.user.ini` | Apache と PHP の設定 |
+```bash
+cp build/index.cgi /var/www/html/foo/bar/
+```
 
-`router.php` は内蔵サーバー（`php -S`）用、`tests/` はテスト用なので、なくても動きます。
+`index.cgi` は、`index.php`、`mock.php`、`dummy.cgi` などに名前を変えられます。管理画面の URL は、どの名前でも後ろに `/admin` を付けたものです。Web サーバーがなくても、`php -S 127.0.0.1:8080 index.cgi` で動かせます。
 
-`index.cgi` は、`index.php`、`mock.php`、`dummy.cgi` などに名前を変えられます。`lib/` と同じ階層にあれば、コピーでもシンボリックリンクでもかまいません。管理画面の URL は、どの名前でも後ろに `/admin` を付けたものです。
+データは、同じ場所に `data/` を自動で作って保存します。Web サーバーの実行ユーザーが書き込めないディレクトリでは一時ディレクトリに保存し、管理画面に警告を表示します。その場合は、`data/` を用意してください。実行ユーザーが `www-data` なら、次のようにします。
+
+```bash
+sudo install -d -o www-data /var/www/html/foo/bar/data
+```
 
 ### Apache で CGI として動かす
 
 `index.cgi` に実行権限を付けます。
 
 ```bash
-chmod 755 index.cgi
+chmod 755 /var/www/html/foo/bar/index.cgi
 ```
 
 `.cgi` を CGI として実行するように設定します。
 
 ```apache
 <Directory "/var/www/html/foo/bar">
-  AllowOverride All
   Options +ExecCGI
   AddHandler cgi-script .cgi
 </Directory>
@@ -163,7 +163,7 @@ chmod 755 index.cgi
 ### nginx と PHP-FPM で動かす
 
 ```nginx
-location ~ ^/foo/bar/(?:\.|(?:lib|data|tests)/) {
+location ^~ /foo/bar/data/ {
   return 404;
 }
 location ~ ^(/foo/bar/[^/]+\.(?:php|cgi))(/.*)?$ {
@@ -181,13 +181,7 @@ location ~ ^(/foo/bar/[^/]+\.(?:php|cgi))(/.*)?$ {
 
 管理画面には認証がありません。接続できる人は誰でも、ログの閲覧、証明書の発行や失効、データの削除ができるので、関係者だけが接続できる場所に置いてください。
 
-`data/` にはログとモック認証局の秘密鍵、`lib/` にはソースコードが入っています。Apache では付属の `.htaccess` が接続を拒否しますが、`AllowOverride None` の場合は効きません。サーバーの設定で拒否してください。
-
-```apache
-<DirectoryMatch "^/var/www/html/foo/bar/(data|lib|tests)(/|$)">
-  Require all denied
-</DirectoryMatch>
-```
+`data/` には、ログとモック認証局の秘密鍵が入っています。Apache では、データベースのファイル名が `.ht` で始まるので、初期設定のままで公開されません。ほかの Web サーバーを使う場合と、以前の版で作った `data/mock.sqlite` を使い続ける場合は、`data/` への接続を拒否してください。
 
 ## 管理画面（index.cgi/admin）
 
@@ -201,7 +195,7 @@ location ~ ^(/foo/bar/[^/]+\.(?:php|cgi))(/.*)?$ {
 
 loginPassword、API キー、Cookie、カード番号などは、伏せ字にして記録します。本文は、先頭の 1 MB までを記録します。
 
-データは SQLite の `data/mock.sqlite` に保存します。保存先は環境変数 `MOCK_DATA_DIR` で変えられます。このファイルを削除すると、設定とモック認証局も含めて最初の状態に戻ります。
+データは SQLite の `data/.ht.mock.sqlite` に保存します。以前の版で作った `data/mock.sqlite` があれば、それを使い続けます。保存先は環境変数 `MOCK_DATA_DIR` で変えられます。`data/` を削除すると、設定とモック認証局も含めて最初の状態に戻ります。
 
 モック認証局のルート証明書は「設定」からダウンロードできます。このモックを使える人なら誰でも、任意のドメインの証明書を発行できます。登録するのはテスト環境だけにし、本番環境や普段使う端末には登録しないでください。
 
@@ -220,7 +214,7 @@ loginPassword、API キー、Cookie、カード番号などは、伏せ字にし
 | `!ResendDCVEmail` | ドメイン認証メールの再送 |
 | `!GetMDCDomainDetails` | マルチドメイン証明書の認証状況 |
 
-使える製品コードは次のとおりです。ほかの製品コードを使う場合は、`lib/Sectigo/Products.php` の表に行を足してください。
+使える製品コードは次のとおりです。ほかの製品コードを使う場合は、`lib/Sectigo/Products.php` の表に行を足し、[`build/index.cgi` を作り直して](#コードを変更する)ください。
 
 | 種別 | 製品コード |
 | --- | --- |
@@ -303,8 +297,8 @@ loginPassword、API キー、Cookie、カード番号などは、伏せ字にし
 
 ## うまく動かないとき
 
-**応答の先頭に `#!/usr/bin/env php` が付く**
-mod_php か PHP-FPM で、出力バッファーが無効になっています。`php.ini` で `output_buffering = 4096` を設定するか、`index.cgi` の 1 行目を削除してください。CGI として動かさないなら、1 行目は不要です。
+**`#!/usr/bin/env php` と `The first line … was sent as output` が表示される**
+mod_php か PHP-FPM で、出力バッファーが無効になっています（`php.ini` のない Docker の公式イメージなど）。`index.cgi` の 1 行目を削除するか、`php.ini` で `output_buffering = 4096` を設定してください。1 行目が必要なのは、CGI として動かすときだけです。
 
 **`.cgi` の中身がそのまま表示される、またはダウンロードされる**
 Web サーバーが `.cgi` を実行していません。「Web サーバーに設置する」の設定を確認するか、名前を `index.php` に変えてください。
@@ -313,10 +307,20 @@ Web サーバーが `.cgi` を実行していません。「Web サーバーに�
 `index.cgi` に実行権限があるか確認してください。Web サーバーから `php` が見つからない場合は、1 行目を `#!/usr/bin/php` のような絶対パスに変えてください。
 
 **データが消える、管理画面に一時ディレクトリの警告が出る**
-`data/` に書き込めないため、一時ディレクトリに保存しています。`data/` を Web サーバーの実行ユーザーが書き込めるようにしてください。
+`data/` を作れないか、`data/` に書き込めないため、一時ディレクトリに保存しています。Web サーバーの実行ユーザーが書き込める `data/` を用意してください。
 
 **「mock.sqlite を読み書きできません」と表示される**
-`php -S` で試したあとに Apache で動かすなど、別のユーザーが作ったデータベースを使おうとしています。ファイルの所有者を変えるか、不要なら `data/mock.sqlite` を削除してください。
+`php -S` で試したあとに Apache で動かすなど、別のユーザーが作ったデータベースを使おうとしています。`data/` の所有者を変えるか、不要なら `data/` を削除してください。
+
+## コードを変更する
+
+`build/index.cgi` は、`lib/` を 1 つのファイルにまとめたものです。直接は編集せず、`lib/` を変更してから作り直してください。
+
+```bash
+php build.php
+```
+
+「すぐに試す」の `router.php` は `lib/` を直接使うので、作り直さなくても変更を確かめられます。`index.cgi`、`lib/`、`data/`、`.htaccess`、`.user.ini` をまとめて Web サーバーに置いても動きますが、その場合は `lib/` と `data/` への接続を拒否してください（Apache で `AllowOverride All` なら、付属の `.htaccess` が拒否します）。
 
 ## テスト
 
@@ -324,6 +328,12 @@ Web サーバーが `.cgi` を実行していません。「Web サーバーに�
 
 ```bash
 php tests/run.php
+```
+
+`build/index.cgi` に対して、同じテストを実行することもできます。
+
+```bash
+php tests/run.php build/index.cgi
 ```
 
 設置したモックを確かめるには、URL を指定します。設定を初期値に戻し、テスト用の注文を追加するので、普段の動作確認とは別の環境で実行してください。

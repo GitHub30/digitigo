@@ -5,7 +5,7 @@
  */
 ?>
 <?php if ($isTemporary) : ?>
-<p class="notice wait">data/ に書き込めないため、一時ディレクトリに保存しています（<code><?= $this->e($dataFile) ?></code>）。サーバーの再起動などで消えることがあります。data/ を Web サーバーの実行ユーザーが書き込めるようにしてください。</p>
+<p class="notice wait">data/ に書き込めないため、一時ディレクトリに保存しています（<code><?= $this->e($dataFile) ?></code>）。サーバーの再起動などで消えることがあります。Web サーバーの実行ユーザーが書き込める <code><?= $this->e(CERTMOCK_DIR . '/data') ?></code> を用意してください。</p>
 <?php endif ?>
 
 <section>

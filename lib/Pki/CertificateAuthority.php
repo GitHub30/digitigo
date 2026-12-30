@@ -48,6 +48,9 @@ final class CertificateAuthority
         'CN' => ['2.5.4.3', Der::UTF8_STRING],
     ];
 
+    /** 鍵の生成に使う設定。OS 側の openssl.cnf の有無や内容に左右されないよう、最小構成のものを渡す。 */
+    private const OPENSSL_CONFIG = "[req]\ndefault_bits = 2048\ndefault_md = sha256\ndistinguished_name = dn\n[dn]\n";
+
     private Db $db;
     /** @var array<string,array{certificate:string,private_key:string}> */
     private array $loaded = [];
@@ -159,9 +162,12 @@ final class CertificateAuthority
     private function create(string $name): array
     {
         [$commonName, $parent] = self::AUTHORITIES[$name];
-        $config = ['config' => __DIR__ . '/openssl.cnf'];
+        $config = ['config' => (string) tempnam(dirname($this->db->file), 'openssl')];
+        file_put_contents($config['config'], self::OPENSSL_CONFIG);
         $key = openssl_pkey_new($config + ['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048]);
-        if ($key === false || !openssl_pkey_export($key, $privateKey, null, $config)) {
+        $isExported = $key !== false && openssl_pkey_export($key, $privateKey, null, $config);
+        unlink($config['config']);
+        if (!$isExported) {
             throw new RuntimeException('認証局の鍵を生成できません: ' . openssl_error_string());
         }
         $spki = Der::fromPem(openssl_pkey_get_details($key)['key']);

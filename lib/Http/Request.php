@@ -83,7 +83,7 @@ final class Request
         if ($scriptName !== '' && strpos($requested . '/', $scriptName . '/') === 0) {
             return (string) substr($requested, strlen($scriptName));
         }
-        if (preg_match('#^.*?/[^/]+\.(?:cgi|fcgi|php\d?|phtml|pl)(/.*)?$#i', $requested, $m)) {
+        if (preg_match('#^.*?/[^/]+\.(?:cgi|fcgi|php\d?|phtml|pl)(/.*)?$#iD', $requested, $m)) {
             return $m[1] ?? '';
         }
         if ($dir !== '' && strpos($requested, $dir . '/') === 0) {

@@ -15,7 +15,7 @@ $parent = ['http_detail' => 'http', 'order' => 'orders'][$current] ?? $current;
 <title><?= $this->e($title) ?> - 証明書 API モック</title>
 <link rel="icon" href="data:,">
 <style nonce="<?= $this->nonce ?>">
-<?php readfile(__DIR__ . '/../admin.css') ?>
+<?php readfile(dirname(__DIR__) . '/admin.css') ?>
 </style>
 </head>
 <body>
@@ -36,7 +36,7 @@ $parent = ['http_detail' => 'http', 'order' => 'orders'][$current] ?? $current;
 </main>
 <footer>時刻のタイムゾーンは <?= $this->e(CERTMOCK_LOCAL_TIMEZONE) ?> です。証明書と契約の期間は、UTC の日付で表示しています。</footer>
 <script nonce="<?= $this->nonce ?>">
-<?php readfile(__DIR__ . '/../admin.js') ?>
+<?php readfile(dirname(__DIR__) . '/admin.js') ?>
 </script>
 </body>
 </html>

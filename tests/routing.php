@@ -40,6 +40,11 @@ return [
             // 「#」から後ろは、Web サーバーが調べる URL には含まれない
             $reply = $server->cgi('GET', '', '', '', ['REQUEST_URI' => '/foo/bar/index.cgi#.cgi/admin']);
             same('text/plain; charset=UTF-8', $reply->headers['content-type']);
+            // スクリプトの位置が分からず、URL だけからパスを割り出す場合
+            foreach (['/admin' => 200, '/admin%0A' => 404] as $path => $status) {
+                $reply = $server->cgi('GET', '', '', '', ['SCRIPT_NAME' => '', 'REQUEST_URI' => "/foo/bar/index.cgi$path"]);
+                same($status, $reply->status, $path);
+            }
         }
     },
 
@@ -63,7 +68,7 @@ return [
             $installed = new Mock("{$server->url}$directory/index.cgi");
             same(200, $installed->digicert('GET', 'order/certificate')->status, $installed->url);
             same(200, $installed->admin()->status, $installed->adminUrl);
-            foreach (['data/mock.sqlite', 'lib/schema.sql', 'lib/Admin/views/home.php'] as $file) {
+            foreach (['data/.ht.mock.sqlite', 'lib/schema.sql', 'lib/Admin/views/home.php'] as $file) {
                 same(404, $installed->send('GET', "{$server->url}$directory/$file")->status, "$directory/$file");
             }
         }
@@ -80,6 +85,35 @@ return [
         same('審査中', $mock->status($reply->lines()[1]));
         $server->cgi('GET', '/order/certificate/1')->isError(404, 'not_found|order');
         contains(">http://localhost/foo/bar/index.cgi</code>", $server->cgi('GET', '/admin')->body);
+    },
+
+    '1 行目が応答に出てしまう環境では、直し方を示す' => function (Mock $mock, ?Server $server): void {
+        if ($server === null) {
+            throw new Skipped('動作中のサーバーの設定は変えない');
+        }
+        // 出力バッファーが無効な mod_php や PHP-FPM と同じように、1 行目が先に送られた状態にする
+        $server->write('/foo/bar/unbuffered.php', <<<'PHP'
+            <?php
+            while (ob_get_level() > 0) {
+                ob_end_clean();
+            }
+            echo "#!/usr/bin/env php\n";
+            require __DIR__ . '/index.cgi';
+            PHP);
+        $reply = $mock->send('GET', "{$server->url}/foo/bar/unbuffered.php");
+        contains("Mock server cannot start:\n- The first line", $reply->body);
+    },
+
+    '以前の版で作ったデータベースを、そのまま使う' => function (Mock $mock, ?Server $server): void {
+        if ($server === null) {
+            throw new Skipped('動作中のサーバーのファイルは変えない');
+        }
+        $server->install('/old');
+        $old = new Mock("{$server->url}/old/index.cgi");
+        $order = $old->sectigoOrder(['product' => 488, 'csr' => csr('old.example.com')]);
+        rename($server->path('/old/data/.ht.mock.sqlite'), $server->path('/old/data/mock.sqlite'));
+        same('審査中', $old->status($order));
+        check(!is_file($server->path('/old/data/.ht.mock.sqlite')), '新しいデータベースが作られました');
     },
 
     '本物のベースパスが付いていても受け付ける' => function (Mock $mock): void {
@@ -101,19 +135,20 @@ return [
     },
 
     'データとソースコードは公開されない' => function (Mock $mock): void {
-        foreach (['data/mock.sqlite', 'data/.gitignore', 'lib/schema.sql', 'lib/bootstrap.php'] as $file) {
+        foreach (['data/.ht.mock.sqlite', 'data/mock.sqlite', 'lib/schema.sql', 'lib/bootstrap.php'] as $file) {
             $status = $mock->send('GET', dirname($mock->url) . "/$file")->status;
             check(in_array($status, [403, 404], true), "{$file} に接続できます（HTTP {$status}）。Web サーバーの設定で拒否してください");
         }
     },
 
     '内蔵サーバーでは、URL の書き方を変えても非公開のファイルを読めない' => function (Mock $mock, ?Server $server): void {
-        if ($server === null) {
-            throw new Skipped('router.php は内蔵サーバーでだけ使われる');
+        if ($server === null || $server->singleFile !== '') {
+            throw new Skipped('router.php が保護する lib/ や data/ がない');
         }
+        $server->write('/foo/bar/data/file.txt', 'x');
         $paths = [
-            '/%64ata/mock.sqlite', '//data//mock.sqlite', '/./data/mock.sqlite', '/lib/../data/mock.sqlite',
-            '/data%5Cmock.sqlite', '/data%00/mock.sqlite', '/index.cgi%00.php', '/.htaccess', '/%2ehtaccess',
+            '/%64ata/file.txt', '//data//file.txt', '/./data/file.txt', '/lib/../data/file.txt',
+            '/data%5Cfile.txt', '/data%00/file.txt', '/index.cgi%00.php', '/.htaccess', '/%2ehtaccess',
         ];
         // macOS や Windows では、どれも data と同じディレクトリを指す
         foreach (['DATA', 'data.', 'data::$INDEX_ALLOCATION'] as $alias) {

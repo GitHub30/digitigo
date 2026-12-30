@@ -1,7 +1,0 @@
-# openssl_pkey_new() / openssl_pkey_export() 用。
-# OS 側の openssl.cnf の有無や内容に左右されないようにするための最小構成。
-[req]
-default_bits = 2048
-default_md = sha256
-distinguished_name = dn
-[dn]

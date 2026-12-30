@@ -18,17 +18,25 @@ foreach (array('json', 'openssl', 'pdo_sqlite') as $certMockExtension) {
         $certMockProblems[] = 'PHP extension "' . $certMockExtension . '" is not loaded.';
     }
 }
+if (headers_sent()) { // 出力バッファーが無効で、1 行目の shebang がすでに送られている
+    $certMockProblems[] = 'The first line (#!/usr/bin/env php) was sent as output. Delete that line, or set output_buffering = 4096 in php.ini.';
+}
 if ($certMockProblems) {
     $certMockMessage = "Mock server cannot start:\n- " . implode("\n- ", $certMockProblems) . "\n";
     if (PHP_SAPI === 'cli') {
         echo "Status: 500 Internal Server Error\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n";
-    } else {
+    } elseif (!headers_sent()) {
         header('Content-Type: text/plain; charset=UTF-8', true, 500);
     }
     echo $certMockMessage;
     exit(1);
 }
 unset($certMockProblems, $certMockExtension);
+
+// モックの設置場所。データはこの下の data/ に保存する。build/index.cgi では、先に定義してある。
+if (!defined('CERTMOCK_DIR')) {
+    define('CERTMOCK_DIR', dirname(__DIR__));
+}
 
 // 時刻はすべて UTC で扱い、管理画面の表示だけ現地時刻に直す。
 define('CERTMOCK_LOCAL_TIMEZONE', ini_get('date.timezone') ? date_default_timezone_get() : 'Asia/Tokyo');
