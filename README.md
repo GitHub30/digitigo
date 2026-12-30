@@ -179,25 +179,7 @@ location ~ ^(/foo/bar/[^/]+\.(?:php|cgi))(/.*)?$ {
 
 ### 公開範囲を制限する
 
-**管理画面には認証機能がありません。** 他の人が接続できる場所に置くときは、Basic 認証や接続元の制限をかけてください。API と同じファイルで動くので、ファイル名ではなく URL で制限します。
-
-Apache では、`.htaccess` にある Basic 認証の例のコメントを外します。`AllowOverride None` の場合は、同じ内容をサーバーの設定の `<Directory>` の中に書いてください。
-
-nginx では、前の節の 2 つの `location` の間に、管理画面だけを対象にした `location` を加えます。
-
-```nginx
-location ~ ^(/foo/bar/[^/]+\.(?:php|cgi))(/admin/?)$ {
-  auth_basic "Certificate API mock";
-  auth_basic_user_file /etc/nginx/mock.htpasswd;
-  include fastcgi_params;
-  fastcgi_param SCRIPT_FILENAME $document_root$1;
-  fastcgi_param SCRIPT_NAME $1;
-  fastcgi_param PATH_INFO $2;
-  fastcgi_pass unix:/run/php/php-fpm.sock;
-}
-```
-
-設定したら管理画面を開き、パスワードを求められることを確認してください。
+管理画面には認証がありません。接続できる人は誰でも、ログの閲覧、証明書の発行や失効、データの削除ができるので、関係者だけが接続できる場所に置いてください。
 
 `data/` にはログとモック認証局の秘密鍵、`lib/` にはソースコードが入っています。Apache では付属の `.htaccess` が接続を拒否しますが、`AllowOverride None` の場合は効きません。サーバーの設定で拒否してください。
 

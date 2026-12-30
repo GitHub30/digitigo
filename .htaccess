@@ -11,11 +11,3 @@
 # .cgi を CGI として実行する。サーバー側でまだ設定していない場合に、コメントを外す
 #Options +ExecCGI
 #AddHandler cgi-script .cgi
-
-# 管理画面（index.cgi/admin）には認証機能がない。他の人が接続できる場所に置く場合は、コメントを外して制限する
-#<If "%{REQUEST_URI} =~ m#/admin/?$#">
-#  AuthType Basic
-#  AuthName "Certificate API mock"
-#  AuthUserFile /path/to/.htpasswd
-#  Require valid-user
-#</If>
