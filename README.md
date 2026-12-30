@@ -2,9 +2,9 @@
 
 DigiCert CertCentral Services API と Sectigo（trust-provider.com）の API の代わりに使えるモックサーバーです。DV・OV・EV 証明書の注文から、認証、発行、再発行、失効までを、認証局に接続せずに確認できます。
 
-- 2 つの API を 1 つのファイル `index.cgi` で受け付けます。ファイル名も設置場所も自由に変えられます。
+- 2 つの API と管理画面を、1 つのファイル `index.cgi` で提供します。ファイル名も設置場所も自由に変えられます。
 - 証明書は、送られた CSR をもとにモック認証局が実際に署名したものです。Web サーバーに設定して接続を試すこともできます。
-- `admin.php` で、リクエストとレスポンスのログ、監査ログを確認できます。審査の完了や却下、失効などの操作もできます。
+- 管理画面（`index.cgi/admin`）で、リクエストとレスポンスのログ、監査ログを確認できます。審査の完了や却下、失効などの操作もできます。
 
 ## すぐに試す
 
@@ -15,7 +15,7 @@ php -S 127.0.0.1:8080 router.php
 ```
 
 - API: `http://127.0.0.1:8080/index.cgi`
-- 管理画面: `http://127.0.0.1:8080/admin.php`
+- 管理画面: `http://127.0.0.1:8080/index.cgi/admin`
 
 クライアントに設定している URL を、次のように置き換えてください。どちらも同じ URL になります。
 
@@ -50,7 +50,7 @@ curl 'http://127.0.0.1:8080/index.cgi/!AutoApplySSL' \
 1
 ```
 
-この時点では審査中です。管理画面で[この注文](http://127.0.0.1:8080/admin.php?page=order&id=100000001)を開き、「すべて完了にして発行する」を押すと発行されます。発行したら、注文番号を指定して受け取ります。
+この時点では審査中です。管理画面で[この注文](http://127.0.0.1:8080/index.cgi/admin?page=order&id=100000001)を開き、「すべて完了にして発行する」を押すと発行されます。発行したら、注文番号を指定して受け取ります。
 
 ```bash
 curl 'http://127.0.0.1:8080/index.cgi/download/CollectSSL' \
@@ -94,7 +94,7 @@ curl http://127.0.0.1:8080/index.cgi/order/certificate/ssl_basic \
 JSON
 ```
 
-応答の `id` が注文 ID です。同じように[管理画面](http://127.0.0.1:8080/admin.php?page=order&id=100000002)で発行すると、次の 2 つで状態の確認と受け取りができます。
+応答の `id` が注文 ID です。同じように[管理画面](http://127.0.0.1:8080/index.cgi/admin?page=order&id=100000002)で発行すると、次の 2 つで状態の確認と受け取りができます。
 
 ```bash
 curl http://127.0.0.1:8080/index.cgi/order/certificate/100000002 -H 'X-DC-DEVKEY: test'
@@ -129,26 +129,21 @@ DigiCert では、`skip_approval` を指定しない注文、再発行、失効�
 
 | ファイル | 役割 |
 | --- | --- |
-| `index.cgi` | API の入口 |
-| `admin.php` | 管理画面 |
+| `index.cgi` | API と管理画面の入口 |
 | `lib/` | 本体 |
 | `data/` | データの保存先。Web サーバーの実行ユーザーが書き込めるようにする |
 | `.htaccess`、`.user.ini` | Apache と PHP の設定 |
 
 `router.php` は内蔵サーバー（`php -S`）用、`tests/` はテスト用なので、なくても動きます。
 
-`index.cgi` は `index.php`、`mock.php`、`dummy.cgi` などに、`admin.php` は `admin.cgi` などに、名前を変えられます。`lib/` と同じ階層にあれば、コピーでもシンボリックリンクでもかまいません。
+`index.cgi` は、`index.php`、`mock.php`、`dummy.cgi` などに名前を変えられます。`lib/` と同じ階層にあれば、コピーでもシンボリックリンクでもかまいません。管理画面の URL は、どの名前でも後ろに `/admin` を付けたものです。
 
 ### Apache で CGI として動かす
 
-`admin.php` の名前を `admin.cgi` に変え、`index.cgi` とともに実行権限を付けます。
+`index.cgi` に実行権限を付けます。
 
 ```bash
-mv admin.php admin.cgi
-```
-
-```bash
-chmod 755 index.cgi admin.cgi
+chmod 755 index.cgi
 ```
 
 `.cgi` を CGI として実行するように設定します。
@@ -160,8 +155,6 @@ chmod 755 index.cgi admin.cgi
   AddHandler cgi-script .cgi
 </Directory>
 ```
-
-管理画面だけを mod_php や PHP-FPM で動かすなら、名前は `admin.php` のままにします。その場合も、`index.cgi` と同じ OS のユーザーで動くようにしてください。データベースは、作成したユーザーしか読み書きできません。
 
 ### Apache の mod_php や PHP-FPM で動かす
 
@@ -186,8 +179,27 @@ location ~ ^(/foo/bar/[^/]+\.(?:php|cgi))(/.*)?$ {
 
 ### 公開範囲を制限する
 
-- **`admin.php` には認証機能がありません。** 他の人が接続できる場所に置くときは、Basic 認証や接続元の制限をかけてください。`.htaccess` に Basic 認証の例があります。例の対象は `admin.php` と `admin.cgi` なので、ほかの名前に変えた場合は書き換えてください。
-- `data/` にはログとモック認証局の秘密鍵、`lib/` にはソースコードが入っています。Apache では付属の `.htaccess` が接続を拒否しますが、`AllowOverride None` の場合は効きません。サーバーの設定で拒否してください。
+**管理画面には認証機能がありません。** 他の人が接続できる場所に置くときは、Basic 認証や接続元の制限をかけてください。API と同じファイルで動くので、ファイル名ではなく URL で制限します。
+
+Apache では、`.htaccess` にある Basic 認証の例のコメントを外します。`AllowOverride None` の場合は、同じ内容をサーバーの設定の `<Directory>` の中に書いてください。
+
+nginx では、前の節の 2 つの `location` の間に、管理画面だけを対象にした `location` を加えます。
+
+```nginx
+location ~ ^(/foo/bar/[^/]+\.(?:php|cgi))(/admin/?)$ {
+  auth_basic "Certificate API mock";
+  auth_basic_user_file /etc/nginx/mock.htpasswd;
+  include fastcgi_params;
+  fastcgi_param SCRIPT_FILENAME $document_root$1;
+  fastcgi_param SCRIPT_NAME $1;
+  fastcgi_param PATH_INFO $2;
+  fastcgi_pass unix:/run/php/php-fpm.sock;
+}
+```
+
+設定したら管理画面を開き、パスワードを求められることを確認してください。
+
+`data/` にはログとモック認証局の秘密鍵、`lib/` にはソースコードが入っています。Apache では付属の `.htaccess` が接続を拒否しますが、`AllowOverride None` の場合は効きません。サーバーの設定で拒否してください。
 
 ```apache
 <DirectoryMatch "^/var/www/html/foo/bar/(data|lib|tests)(/|$)">
@@ -195,7 +207,7 @@ location ~ ^(/foo/bar/[^/]+\.(?:php|cgi))(/.*)?$ {
 </DirectoryMatch>
 ```
 
-## 管理画面（admin.php）
+## 管理画面（index.cgi/admin）
 
 | ページ | 内容 |
 | --- | --- |
@@ -310,13 +322,13 @@ loginPassword、API キー、Cookie、カード番号などは、伏せ字にし
 ## うまく動かないとき
 
 **応答の先頭に `#!/usr/bin/env php` が付く**
-mod_php か PHP-FPM で、出力バッファーが無効になっています。`php.ini` で `output_buffering = 4096` を設定するか、`index.cgi` と `admin.php` の 1 行目を削除してください。CGI として動かさないなら、1 行目は不要です。
+mod_php か PHP-FPM で、出力バッファーが無効になっています。`php.ini` で `output_buffering = 4096` を設定するか、`index.cgi` の 1 行目を削除してください。CGI として動かさないなら、1 行目は不要です。
 
 **`.cgi` の中身がそのまま表示される、またはダウンロードされる**
 Web サーバーが `.cgi` を実行していません。「Web サーバーに設置する」の設定を確認するか、名前を `index.php` に変えてください。
 
 **CGI で 500 Internal Server Error になる**
-`index.cgi` と `admin.cgi` に実行権限があるか確認してください。Web サーバーから `php` が見つからない場合は、1 行目を `#!/usr/bin/php` のような絶対パスに変えてください。
+`index.cgi` に実行権限があるか確認してください。Web サーバーから `php` が見つからない場合は、1 行目を `#!/usr/bin/php` のような絶対パスに変えてください。
 
 **データが消える、管理画面に一時ディレクトリの警告が出る**
 `data/` に書き込めないため、一時ディレクトリに保存しています。`data/` を Web サーバーの実行ユーザーが書き込めるようにしてください。
@@ -336,12 +348,6 @@ php tests/run.php
 
 ```bash
 php tests/run.php http://localhost/foo/bar/index.cgi
-```
-
-管理画面の名前を変えている場合は、その名前も指定します。
-
-```bash
-php tests/run.php http://localhost/foo/bar/index.cgi admin.cgi
 ```
 
 PHP 7.4、8.3、8.5 の内蔵サーバーと、PHP 8.3 を使った Apache（CGI、mod_php、PHP-FPM、php-cgi）、nginx と PHP-FPM で確認しています。Windows では確認していません。

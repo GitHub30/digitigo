@@ -16,6 +16,8 @@ final class Request
     public string $uri;
     /** エントリースクリプトより後ろのパス。例: /order/certificate/ssl_basic */
     public string $path;
+    /** 整える前の $path。例: //products/order/certificate/ssl_basic/ */
+    public string $rawPath;
     /** エントリースクリプトの URL パス。例: /foo/bar/index.cgi */
     public string $scriptName;
     public string $body;
@@ -47,7 +49,8 @@ final class Request
         $r->scriptName = (string) ($server['SCRIPT_NAME'] ?? '');
         $r->uri = (string) ($server['REQUEST_URI']
             ?? $r->scriptName . ($server['PATH_INFO'] ?? '') . (($server['QUERY_STRING'] ?? '') !== '' ? '?' . $server['QUERY_STRING'] : ''));
-        $r->path = self::resolvePath((string) ($server['PATH_INFO'] ?? ''), $r->uri, $r->scriptName);
+        $r->rawPath = self::findPath((string) ($server['PATH_INFO'] ?? ''), $r->uri, $r->scriptName);
+        $r->path = self::normalize($r->rawPath);
         $r->body = $isCli ? self::readStdin($server) : (string) file_get_contents('php://input');
 
         parse_str((string) ($server['QUERY_STRING'] ?? ''), $r->query);
@@ -60,26 +63,37 @@ final class Request
         return $this->headers[strtolower($name)] ?? '';
     }
 
+    /** エントリースクリプトの URL。クライアントには、本物のベース URL の代わりにこれを設定する。 */
+    public function baseUrl(): string
+    {
+        return ($this->https ? 'https' : 'http') . '://' . $this->host . rtrim($this->scriptName, '/');
+    }
+
     /**
      * エントリースクリプトより後ろのパスを求める。
      * スクリプト名には依存しない。PATH_INFO を渡さないサーバー設定では REQUEST_URI から割り出す。
      */
-    public static function resolvePath(string $pathInfo, string $uri, string $scriptName): string
+    private static function findPath(string $pathInfo, string $uri, string $scriptName): string
     {
-        $path = $pathInfo;
-        if ($path === '') {
-            $requested = rawurldecode((string) strtok($uri, '?'));
-            $dir = rtrim(str_replace('\\', '/', dirname($scriptName)), '/');
-            if ($scriptName !== '' && strpos($requested . '/', $scriptName . '/') === 0) {
-                $path = substr($requested, strlen($scriptName));
-            } elseif (preg_match('#^.*?/[^/]+\.(?:cgi|fcgi|php\d?|phtml|pl)(/.*)?$#i', $requested, $m)) {
-                $path = $m[1] ?? '';
-            } elseif ($dir !== '' && strpos($requested, $dir . '/') === 0) {
-                $path = substr($requested, strlen($dir)); // index.php へ書き換えるだけのリライト設定
-            } else {
-                $path = $requested;
-            }
+        if ($pathInfo !== '') {
+            return $pathInfo;
         }
+        $requested = rawurldecode(substr($uri, 0, strcspn($uri, '?#')));
+        $dir = rtrim(str_replace('\\', '/', dirname($scriptName)), '/');
+        if ($scriptName !== '' && strpos($requested . '/', $scriptName . '/') === 0) {
+            return (string) substr($requested, strlen($scriptName));
+        }
+        if (preg_match('#^.*?/[^/]+\.(?:cgi|fcgi|php\d?|phtml|pl)(/.*)?$#i', $requested, $m)) {
+            return $m[1] ?? '';
+        }
+        if ($dir !== '' && strpos($requested, $dir . '/') === 0) {
+            return substr($requested, strlen($dir)); // index.php へ書き換えるだけのリライト設定
+        }
+        return $requested;
+    }
+
+    private static function normalize(string $path): string
+    {
         $path = '/' . trim((string) preg_replace('#/{2,}#', '/', $path), '/');
         // ホスト名だけを差し替えたクライアント向けに、本物のベースパスが付いていても受け付ける。
         return (string) preg_replace('#^/(?:services/v2|products)(?=/|$)#', '', $path) ?: '/';

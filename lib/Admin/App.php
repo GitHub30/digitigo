@@ -10,26 +10,32 @@ use CertMock\Services;
 use InvalidArgumentException;
 use Throwable;
 
-/** 管理画面（admin.php）の入口。ログの閲覧と、審査や失効などの操作を提供する。 */
+/** 管理画面（index.cgi/admin）の入口。ログの閲覧と、審査や失効などの操作を提供する。 */
 final class App
 {
+    /**
+     * Web サーバーの設定で管理画面への接続を制限しても、URL の書き方を変えてすり抜けられないよう、
+     * API と違って、スラッシュの重複や本物のベースパスの付いたパスは受け付けない。
+     */
+    private const PATHS = ['/admin', '/admin/'];
+
     private Request $request;
     private Services $app;
     private string $csrf;
     private string $nonce;
 
-    public static function run(): void
+    public static function matches(Request $request): bool
     {
-        (new self(Request::capture()))->handle()->send();
+        return in_array($request->rawPath, self::PATHS, true);
     }
 
-    private function __construct(Request $request)
+    public function __construct(Request $request)
     {
         $this->request = $request;
         $this->nonce = bin2hex(random_bytes(16));
     }
 
-    private function handle(): Response
+    public function handle(): Response
     {
         try {
             $this->app = new Services(new Operation('admin', $this->request->remoteAddr));

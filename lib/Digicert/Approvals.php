@@ -6,7 +6,7 @@ namespace CertMock\Digicert;
 use CertMock\Services;
 
 /**
- * 承認リクエスト。CertCentral の管理者による承認と却下に当たり、API と admin.php の両方から使う。
+ * 承認リクエスト。CertCentral の管理者による承認と却下に当たり、API と管理画面の両方から使う。
  */
 final class Approvals
 {

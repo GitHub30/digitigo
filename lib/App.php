@@ -7,14 +7,20 @@ use CertMock\Http\Request;
 use CertMock\Http\Response;
 use Throwable;
 
-/** API モックの入口。リクエストを記録し、パスに応じて Sectigo と DigiCert に振り分ける。 */
+/** モックの入口。管理画面を除き、リクエストを記録して、パスに応じて Sectigo と DigiCert の API に振り分ける。 */
 final class App
 {
     public static function run(): void
     {
         $request = Request::capture();
-        $isTopPage = $request->path === '/' && in_array($request->method, ['GET', 'HEAD'], true);
-        ($isTopPage ? self::help($request) : self::handle($request))->send();
+        if (Admin\App::matches($request)) {
+            $response = (new Admin\App($request))->handle();
+        } elseif ($request->path === '/' && in_array($request->method, ['GET', 'HEAD'], true)) {
+            $response = self::help($request->baseUrl());
+        } else {
+            $response = self::handle($request);
+        }
+        $response->send();
     }
 
     private static function handle(Request $request): Response
@@ -44,9 +50,8 @@ final class App
         return $response;
     }
 
-    private static function help(Request $request): Response
+    private static function help(string $base): Response
     {
-        $base = ($request->https ? 'https' : 'http') . '://' . $request->host . rtrim($request->scriptName, '/');
         return Response::text(<<<TEXT
             DigiCert / Sectigo API mock server
 
@@ -62,8 +67,9 @@ final class App
               POST $base/order/certificate/ssl_basic
               GET  $base/order/certificate/{order_id}
 
-            Open the admin page (admin.php, unless you renamed it) in the same directory to see the
-            request logs and control the orders.
+            Open the admin page to see the request logs and control the orders:
+
+              $base/admin
 
             TEXT);
     }

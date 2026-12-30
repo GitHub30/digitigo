@@ -10,7 +10,7 @@ use PDOException;
 use Throwable;
 
 /**
- * 注文と証明書のライフサイクル。Sectigo / DigiCert / admin.php のすべてがここを通して状態を変える。
+ * 注文と証明書のライフサイクル。Sectigo と DigiCert の API、管理画面のすべてがここを通して状態を変える。
  *
  *   needs_approval → pending → issued → revoked / expired
  *         └──────────┴→ rejected / canceled

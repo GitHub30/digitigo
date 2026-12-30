@@ -38,7 +38,7 @@ final class Pages
     {
         $counts = array_column($this->db->all('SELECT status, COUNT(*) AS n FROM orders GROUP BY status'), 'n', 'status');
         return ['ダッシュボード', 'home', [
-            'endpoints' => $this->endpoints(),
+            'baseUrl' => $this->request->baseUrl(),
             'counts' => array_map('intval', $counts),
             'dataFile' => $this->db->file,
             'isTemporary' => $this->db->isFallbackDir(),
@@ -258,21 +258,5 @@ final class Pages
             $params
         );
         return [$rows, ['page' => $page, 'pages' => $pages, 'total' => $total]];
-    }
-
-    /** API の入口になるファイルを探し、その URL を返す（ファイル名は自由に変えられるため）。 @return array<int,string> */
-    private function endpoints(): array
-    {
-        $root = dirname(__DIR__, 2);
-        $base = ($this->request->https ? 'https' : 'http') . '://' . $this->request->host
-            . rtrim(str_replace('\\', '/', dirname($this->request->scriptName)), '/');
-        $urls = [];
-        foreach ((array) scandir($root) as $file) {
-            $path = "$root/$file";
-            if (is_file($path) && strpos((string) @file_get_contents($path, false, null, 0, 4096), 'CertMock\\App::run(') !== false) {
-                $urls[] = "$base/$file";
-            }
-        }
-        return $urls;
     }
 }

@@ -1,6 +1,6 @@
 <?php
 /**
- * @var array<int,string> $endpoints @var array<string,int> $counts @var string $dataFile @var bool $isTemporary
+ * @var string $baseUrl @var array<string,int> $counts @var string $dataFile @var bool $isTemporary
  * @var array<int,array<string,mixed>> $httpLogs @var array<int,array<string,mixed>> $auditLogs
  */
 ?>
@@ -15,12 +15,7 @@
   <li>DigiCert: <code>https://www.digicert.com/services/v2</code></li>
   <li>Sectigo: <code>https://secure.trust-provider.com/products</code></li>
 </ul>
-<?php foreach ($endpoints as $url) : ?>
-<p class="copyable"><?= $this->copyHtml($url) ?></p>
-<?php endforeach ?>
-<?php if ($endpoints === []) : ?>
-<p class="empty">この管理画面と同じ階層に、API の入口になるファイル（index.cgi など）が見つかりません。</p>
-<?php endif ?>
+<p class="copyable"><?= $this->copyHtml($baseUrl) ?></p>
 </section>
 
 <section>

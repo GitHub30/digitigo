@@ -30,7 +30,7 @@ if ($certMockProblems) {
 }
 unset($certMockProblems, $certMockExtension);
 
-// 時刻はすべて UTC で扱い、admin.php の表示だけ現地時刻に直す。
+// 時刻はすべて UTC で扱い、管理画面の表示だけ現地時刻に直す。
 define('CERTMOCK_LOCAL_TIMEZONE', ini_get('date.timezone') ? date_default_timezone_get() : 'Asia/Tokyo');
 date_default_timezone_set('UTC');
 

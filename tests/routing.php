@@ -12,18 +12,46 @@ return [
                 $reply = $renamed->sectigo('!GetDCVEmailAddressList', ['domainName' => 'www.example.com']);
                 same('0', $reply->lines()[0], $renamed->url);
                 same(200, $renamed->digicert('GET', 'order/certificate')->status, $renamed->url);
-                contains("{$renamed->url}/!AutoApplySSL", $renamed->send('GET', $renamed->url)->body);
-                contains($renamed->url, $renamed->admin()->body);
-            }
-            foreach (['admin.php', 'admin.cgi'] as $file) {
-                $renamed = new Mock("$directory/index.cgi", $file);
-                $page = $renamed->admin();
-                same([200, '<!DOCTYPE html>'], [$page->status, $page->lines()[0]], $renamed->adminUrl);
-                contains($renamed->url, $page->body);
+                $help = $renamed->send('GET', $renamed->url)->body;
+                contains("{$renamed->url}/!AutoApplySSL\n", $help);
+                contains("{$renamed->url}/admin\n", $help);
+                contains(">{$renamed->url}</code>", $renamed->admin()->body);
                 $order = $renamed->sectigoOrder(['product' => 488, 'csr' => csr('renamed.example.com')]);
                 contains('発行済み', $renamed->press('issue', $order));
             }
         }
+    },
+
+    '管理画面は、決まった URL でだけ開く' => function (Mock $mock, ?Server $server): void {
+        foreach ([$mock->adminUrl, "{$mock->adminUrl}/", "{$mock->adminUrl}/?page=orders"] as $url) {
+            $page = $mock->send('GET', $url);
+            same([200, '<!DOCTYPE html>'], [$page->status, $page->lines()[0]], $url);
+        }
+        // Web サーバーの設定で /admin への接続を制限しても、書き方を変えてすり抜けられないようにする
+        $paths = ['/services/v2/admin', '/products/admin', '/admin/orders', '/ADMIN'];
+        if ($server !== null) { // Web サーバーによっては、モックに渡す前にパスを整える
+            array_push($paths, '//admin', '/admin//', '/admin%0A', '/%2561dmin');
+        }
+        foreach ($paths as $path) {
+            $reply = $mock->send('GET', $mock->url . $path, '', ['X-DC-DEVKEY: x']);
+            same([404, 'application/json'], [$reply->status, $reply->headers['content-type']], $path);
+        }
+        if ($server !== null) {
+            // 「#」から後ろは、Web サーバーが調べる URL には含まれない
+            $reply = $server->cgi('GET', '', '', '', ['REQUEST_URI' => '/foo/bar/index.cgi#.cgi/admin']);
+            same('text/plain; charset=UTF-8', $reply->headers['content-type']);
+        }
+    },
+
+    '管理画面を開いても、HTTP ログには残らない' => function (Mock $mock): void {
+        $latest = static function () use ($mock): string {
+            preg_match('/page=http_detail&amp;id=(\d+)/', $mock->admin(['page' => 'http'])->body, $m);
+            return $m[1];
+        };
+        $mock->digicert('GET', 'product');
+        $id = $latest();
+        same(400, $mock->adminPost('no_such_action')->status);
+        same($id, $latest());
     },
 
     '途中に lib や data という名前のディレクトリがあっても動く' => function (Mock $mock, ?Server $server): void {
@@ -50,7 +78,8 @@ return [
         ));
         same([200, 'text/plain; charset=UTF-8', '0'], [$reply->status, $reply->headers['content-type'], $reply->lines()[0]]);
         same('審査中', $mock->status($reply->lines()[1]));
-        $server->cgi('GET', '/order/certificate/1', '', '')->isError(404, 'not_found|order');
+        $server->cgi('GET', '/order/certificate/1')->isError(404, 'not_found|order');
+        contains(">http://localhost/foo/bar/index.cgi</code>", $server->cgi('GET', '/admin')->body);
     },
 
     '本物のベースパスが付いていても受け付ける' => function (Mock $mock): void {

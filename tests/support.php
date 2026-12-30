@@ -148,13 +148,12 @@ final class Server
         $dir = $this->root . $directory;
         mkdir("$dir/data", 0700, true);
         self::copy(dirname(__DIR__) . '/lib', "$dir/lib");
-        foreach (['index.cgi', 'admin.php', 'router.php', '.htaccess'] as $file) {
+        foreach (['index.cgi', 'router.php', '.htaccess'] as $file) {
             copy(dirname(__DIR__) . "/$file", "$dir/$file");
         }
         foreach (['index.php', 'mock.php', 'dummy.cgi'] as $file) {
             copy(dirname(__DIR__) . '/index.cgi', "$dir/$file");
         }
-        copy(dirname(__DIR__) . '/admin.php', "$dir/admin.cgi");
     }
 
     /** ドキュメントルートからのパスにファイルを作る。ディレクトリもなければ作る。 */
@@ -184,8 +183,12 @@ final class Server
         $db->prepare($sql)->execute($params);
     }
 
-    /** foo/bar の index.cgi を、Web サーバーが CGI として起動するときと同じように、PHP の CLI で実行する。 */
-    public function cgi(string $method, string $path, string $contentType, string $body): Reply
+    /**
+     * foo/bar の index.cgi を、Web サーバーが CGI として起動するときと同じように、PHP の CLI で実行する。
+     *
+     * @param array<string,string> $environment 加える環境変数
+     */
+    public function cgi(string $method, string $path, string $contentType = '', string $body = '', array $environment = []): Reply
     {
         $directory = "{$this->root}/foo/bar";
         $process = proc_open(
@@ -193,7 +196,7 @@ final class Server
             [['pipe', 'r'], ['pipe', 'w'], ['file', "{$this->root}/server.log", 'a']],
             $pipes,
             $directory,
-            [
+            $environment + [
                 'GATEWAY_INTERFACE' => 'CGI/1.1', 'REQUEST_METHOD' => $method, 'SCRIPT_NAME' => '/foo/bar/index.cgi',
                 'PATH_INFO' => $path, 'QUERY_STRING' => '', 'CONTENT_TYPE' => $contentType,
                 'CONTENT_LENGTH' => (string) strlen($body), 'HTTP_HOST' => 'localhost', 'HTTP_X_DC_DEVKEY' => Mock::API_KEY,
@@ -256,10 +259,10 @@ final class Mock
     public string $adminUrl;
     private string $adminToken = '';
 
-    public function __construct(string $url, string $adminFile = 'admin.php')
+    public function __construct(string $url)
     {
         $this->url = rtrim($url, '/');
-        $this->adminUrl = dirname($this->url) . "/$adminFile";
+        $this->adminUrl = "{$this->url}/admin";
     }
 
     /**

@@ -538,7 +538,7 @@ final class Enrollment extends Handler
         }
     }
 
-    /** 発行までの見込み時間（時間）。実際の待ち時間は admin.php の設定で決まる。 */
+    /** 発行までの見込み時間（時間）。実際の待ち時間は管理画面の設定で決まる。 */
     private function expectedDeliveryTime(string $validation): int
     {
         if ($validation === 'dv') {

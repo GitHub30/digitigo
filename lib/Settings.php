@@ -3,12 +3,12 @@ declare(strict_types=1);
 
 namespace CertMock;
 
-/** admin.php から変更できる動作設定。 */
+/** 管理画面から変更できる動作設定。 */
 final class Settings
 {
     /** 設定名 => 初期値 */
     public const DEFAULTS = [
-        // 受付（承認）から自動発行までの秒数。空なら自動発行せず、admin.php の操作を待つ
+        // 受付（承認）から自動発行までの秒数。空なら自動発行せず、管理画面の操作を待つ
         'issue_delay_dv' => '',
         'issue_delay_ov' => '',
         'issue_delay_ev' => '',
