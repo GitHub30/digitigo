@@ -76,7 +76,7 @@ final class Input
         if ($value === '') {
             return null;
         }
-        if (!preg_match('/^-?\d{1,18}$/', $value)) {
+        if (!preg_match('/^-?\d{1,18}$/D', $value)) {
             $this->invalid($name, 'The value must be an integer.');
             return null;
         }
@@ -113,7 +113,7 @@ final class Input
         if ($value === '') {
             return null;
         }
-        $time = preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $value, $m) && checkdate((int) $m[2], (int) $m[3], (int) $m[1])
+        $time = preg_match('/^(\d{4})-(\d{2})-(\d{2})$/D', $value, $m) && checkdate((int) $m[2], (int) $m[3], (int) $m[1])
             ? strtotime("$value 00:00:00 UTC")
             : false;
         if ($time === false) {

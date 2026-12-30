@@ -95,9 +95,9 @@ final class Params
             return '';
         }
         if ($type === self::FLAG) {
-            $valid = preg_match('/^[YN]$/i', $value) === 1;
+            $valid = preg_match('/^[YN]$/iD', $value) === 1;
         } elseif ($type === self::INT) {
-            $valid = preg_match('/^-?\d{1,18}$/', $value) === 1;
+            $valid = preg_match('/^-?\d{1,18}$/D', $value) === 1;
         } else {
             $length = preg_match_all('/./us', $value) ?: strlen($value); // mbstring がなくても文字数を数える
             $valid = $type < 0 || $length <= $type;

@@ -52,14 +52,14 @@ abstract class Handler
             $serial = ltrim(strtoupper(str_replace(':', '', $value)), '0');
             $id = $this->app->db->value("SELECT id FROM certificates WHERE LTRIM(serial, '0') = ?", [$serial]);
             $certificate = $id === null ? null : $this->orders->certificate((int) $id);
-        } elseif (preg_match('/^(\d{1,18})(?:repl#(\d{1,9}))?$/i', $value, $m)) {
+        } elseif (preg_match('/^(\d{1,18})(?:repl#(\d{1,9}))?$/iD', $value, $m)) {
             $order = $this->orders->find((int) $m[1]);
             $certificate = $order === null ? null : $this->pick($order, $given[0], $m[2] ?? '');
         }
         $order = $order ?? ($certificate === null ? null : $this->orders->find($certificate['order_id']));
         if (
             $order === null || $certificate === null
-            || $order['provider'] !== 'sectigo' || $order['account'] !== $this->account
+            || $order['provider'] !== 'sectigo' || !$this->owns($order['account'])
         ) {
             throw new ApiError(-4, $given[0]);
         }
@@ -67,26 +67,32 @@ abstract class Handler
         return [$order, $certificate];
     }
 
+    /** この利用者の注文か。セッションからは利用者を特定できないので、どちらかがセッションなら本人のものとみなす。 */
+    protected function owns(string $account): bool
+    {
+        $isSession = static fn (string $name): bool => strncmp($name, Api::SESSION, strlen(Api::SESSION)) === 0;
+        return $account === $this->account || $isSession($account) || $isSession($this->account);
+    }
+
     /**
      * 注文番号が指す証明書。
      * マルチドメイン製品は再発行のたびに番号が増えるため（1234 → 1234repl#1）、枝番なしは最初の証明書を指す。
-     * それ以外の製品は再発行しても番号が変わらず、常に最新の証明書を指す。
+     * それ以外の製品は再発行しても番号が変わらず、常に最新の証明書を指す（却下された再発行は除く）。
      *
      * @param array<string,mixed> $order
      * @return array<string,mixed>|null
      */
     private function pick(array $order, string $name, string $replacement): ?array
     {
-        $certificates = $this->orders->certificates($order['id']);
         if ($name === 'orderNumber' && $order['kind'] === 'multi') {
-            foreach ($certificates as $certificate) {
+            foreach ($this->orders->certificates($order['id']) as $certificate) {
                 if ($certificate['sequence'] === (int) $replacement) {
                     return $certificate;
                 }
             }
             return null;
         }
-        return $replacement === '' ? $certificates[count($certificates) - 1] : null;
+        return $replacement === '' ? $this->orders->latestCertificate($order['id']) : null;
     }
 
     /** DNSTXT_RANDOM_VALUE で使う乱数と、その有効期限（30 日） @return array{token:string, token_expires_at:int} */

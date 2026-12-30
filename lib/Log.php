@@ -5,11 +5,13 @@ namespace CertMock;
 
 use CertMock\Http\Request;
 use CertMock\Http\Response;
+use CertMock\Util\Secrets;
 
 /** HTTP ログ（リクエストとレスポンス）と監査ログ（状態を変えた操作）の書き込み。 */
 final class Log
 {
-    private const MASK = '********';
+    /** 記録する本文の上限（バイト）。大きな本文が続いても、データベースが膨らみすぎないようにする */
+    private const MAX_BODY = 1048576;
 
     private Db $db;
     private Settings $settings;
@@ -27,10 +29,10 @@ final class Log
             'created_at' => sprintf('%.3F', microtime(true)),
             'provider' => $provider,
             'method' => $request->method,
-            'uri' => self::maskBody($request->uri),
+            'uri' => Secrets::maskUri($request->uri),
             'remote_addr' => $request->remoteAddr,
-            'request_headers' => self::json(self::maskHeaders($request->headers)),
-            'request_body' => self::maskBody($request->body),
+            'request_headers' => self::json(Secrets::maskHeaders($request->headers)),
+            'request_body' => self::body($request->body, [Secrets::class, 'maskBody']),
         ]);
         if ($id % 50 === 0) {
             $this->db->run('DELETE FROM http_log WHERE id <= ?', [$id - max(1, $this->settings->int('log_limit'))]);
@@ -45,7 +47,7 @@ final class Log
             'status' => $response->status,
             'result' => $operation->result,
             'response_headers' => self::json($response->headers),
-            'response_body' => $response->status === 204 ? '' : $response->body,
+            'response_body' => $response->status === 204 ? '' : self::body($response->body),
             'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
             'order_id' => $operation->orderId,
         ]);
@@ -80,39 +82,16 @@ final class Log
         return (string) json_encode($value === [] ? new \stdClass() : $value, $flags);
     }
 
-    /**
-     * 本番の認証情報を設定したままモックに接続しても残らないよう、秘密の値は保存前に伏せる。
-     *
-     * @param array<string,string> $headers
-     * @return array<string,string>
-     */
-    private static function maskHeaders(array $headers): array
+    /** 記録する本文。上限を超えた分は捨てる。 @param (callable(string):string)|null $mask 秘密の値を伏せる処理 */
+    private static function body(string $body, ?callable $mask = null): string
     {
-        foreach (['x-dc-devkey', 'authorization', 'cookie'] as $name) {
-            if (isset($headers[$name])) {
-                $headers[$name] = self::maskSecret($headers[$name]);
-            }
+        $length = strlen($body);
+        $note = '';
+        if ($length > self::MAX_BODY) {
+            // 文字の途中で切ると、画面でバイナリとみなされる
+            $body = (string) preg_replace('/[\xC0-\xFF][\x80-\xBF]{0,2}$/D', '', substr($body, 0, self::MAX_BODY));
+            $note = "\n（これより後ろは記録していません。本文全体は " . number_format($length) . ' バイトです）';
         }
-        return $headers;
-    }
-
-    /** どのキーかを見分けられるよう、十分に長い値は先頭 4 文字だけ残す。 */
-    public static function maskSecret(string $secret): string
-    {
-        return (strlen($secret) >= 16 ? substr($secret, 0, 4) : '') . self::MASK;
-    }
-
-    private static function maskBody(string $body): string
-    {
-        return (string) preg_replace(
-            [
-                '/(\b(?:loginPassword|saspSessionID|SID)=)[^&\s]*/i',
-                '/(name="(?:loginPassword|saspSessionID|SID)"\r\n(?:[^\r\n]+\r\n)*\r\n)[^\r\n]*/i',
-                '/("(?:loginPassword|cvv)"\s*:\s*)(?:"(?:[^"\\\\]|\\\\.)*"|\d+)/i',
-                '/("credit_card"\s*:\s*\{[^{}]*?"number"\s*:\s*)(?:"[^"]*"|\d+)/i',
-            ],
-            ['$1' . self::MASK, '$1' . self::MASK, '$1"' . self::MASK . '"', '$1"' . self::MASK . '"'],
-            $body
-        );
+        return ($mask === null ? $body : $mask($body)) . $note;
     }
 }

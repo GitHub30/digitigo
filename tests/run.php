@@ -35,12 +35,14 @@ foreach (['routing', 'sectigo', 'digicert', 'admin'] as $group) {
     }
 }
 
+$errors = static fn (): string => $server === null ? '' : $server->errors();
 $passed = $failures = $skipped = 0;
 $startedAt = microtime(true);
 foreach ($tests as $name => $test) {
     try {
         $mock->settings();
         $test($mock, $server);
+        same('', $errors(), 'サーバーで PHP の警告やエラーが発生しました');
         $passed++;
         echo "OK  $name\n";
     } catch (Skipped $e) {
@@ -48,7 +50,8 @@ foreach ($tests as $name => $test) {
         echo "--  {$name}（省略: {$e->getMessage()}）\n";
     } catch (Throwable $e) {
         $failures++;
-        echo "NG  $name\n      ", str_replace("\n", "\n      ", $e->getMessage()), "\n";
+        $message = rtrim("{$e->getMessage()}\n{$errors()}"); // 失敗の原因は、サーバーのエラーに表れていることが多い
+        echo "NG  $name\n      ", str_replace("\n", "\n      ", $message), "\n";
         foreach (array_merge([['file' => $e->getFile(), 'line' => $e->getLine()]], $e->getTrace()) as $frame) {
             if (isset($frame['file'], $frame['line']) && !in_array(basename($frame['file']), ['run.php', 'support.php'], true)) {
                 echo '      ', basename($frame['file']), ':', $frame['line'], "\n";
@@ -58,9 +61,6 @@ foreach ($tests as $name => $test) {
 }
 if ($server === null) {
     $mock->settings();
-} elseif ($server->errors() !== '') {
-    $failures++;
-    echo "NG  サーバーで PHP の警告やエラーが発生しました\n", $server->errors();
 }
 printf("\n成功 %d 件、失敗 %d 件、省略 %d 件（%.1f 秒）\n", $passed, $failures, $skipped, microtime(true) - $startedAt);
 exit($failures > 0 ? 1 : 0);

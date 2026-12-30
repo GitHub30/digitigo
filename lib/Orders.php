@@ -6,6 +6,8 @@ namespace CertMock;
 use CertMock\Pki\CertificateAuthority;
 use CertMock\Pki\Csr;
 use LogicException;
+use PDOException;
+use Throwable;
 
 /**
  * 注文と証明書のライフサイクル。Sectigo / DigiCert / admin.php のすべてがここを通して状態を変える。
@@ -14,12 +16,15 @@ use LogicException;
  *         └──────────┴→ rejected / canceled
  *
  * 再発行中の注文は reissue_pending になり、発行・却下のどちらでも issued に戻る。
+ * ただし Sectigo の注文は、元の証明書を失効したあとで再発行が却下されると revoked になる。
  * 書き込みはすべて呼び出し側のトランザクションの中で行う。
  */
 final class Orders
 {
     /** まだ発行されていない状態 */
     public const OPEN = ['needs_approval', 'pending'];
+    /** 発行されずに終わった状態 */
+    private const CLOSED = ['rejected', 'canceled'];
 
     private const JSON_COLUMNS = ['params', 'dns_names', 'subject'];
     private const DAY = 86400;
@@ -65,11 +70,20 @@ final class Orders
         return array_map([self::class, 'decode'], $rows);
     }
 
-    /** もっとも新しい証明書。再発行の審査中ならその証明書。 @return array<string,mixed> */
+    /**
+     * もっとも新しい証明書。再発行の審査中ならその証明書。却下やキャンセルで終わった再発行は数えない。
+     *
+     * @return array<string,mixed>
+     */
     public function latestCertificate(int $orderId): array
     {
         $certificates = $this->certificates($orderId);
-        return $certificates[count($certificates) - 1];
+        foreach (array_reverse($certificates) as $certificate) {
+            if (!in_array($certificate['status'], self::CLOSED, true)) {
+                return $certificate;
+            }
+        }
+        return $certificates[0]; // 新規の注文そのものが却下やキャンセルで終わっている
     }
 
     /** @return array<int,array<string,mixed>> */
@@ -90,7 +104,8 @@ final class Orders
     {
         foreach (self::JSON_COLUMNS as $column) {
             if (isset($row[$column])) {
-                $row[$column] = json_decode((string) $row[$column], true);
+                $values = json_decode((string) $row[$column], true);
+                $row[$column] = is_array($values) ? $values : []; // 壊れた 1 件のせいで、一覧などを表示できなくならないように
             }
         }
         return $row;
@@ -249,7 +264,7 @@ final class Orders
     }
 
     /** ドメイン認証と組織認証がすべて済んでいれば発行する。 */
-    private function issueIfValidated(int $certificateId): void
+    public function issueIfValidated(int $certificateId): void
     {
         $certificate = $this->required($this->certificate($certificateId));
         $order = $this->required($this->find($certificate['order_id']));
@@ -271,6 +286,9 @@ final class Orders
         $order = $this->required($this->find($certificate['order_id']));
         if (!in_array($certificate['status'], self::OPEN, true)) {
             throw new LogicException('未発行の証明書ではありません。');
+        }
+        if ($certificate['dns_names'] === []) {
+            throw new LogicException('ドメイン名を読み取れません。');
         }
         $now = time();
         // 有効期間は両社とも日単位（00:00:00〜23:59:59 GMT）
@@ -327,8 +345,8 @@ final class Orders
     public function advance(): void
     {
         $now = time();
-        $due = "SELECT id FROM certificates WHERE auto_issue_at <= ? AND status = 'pending' ORDER BY auto_issue_at, id";
-        $expired = "SELECT id FROM orders WHERE status = 'issued' AND term_end < ?";
+        $due = "SELECT id, order_id FROM certificates WHERE auto_issue_at <= ? AND status = 'pending' ORDER BY auto_issue_at, id";
+        $expired = "SELECT id FROM orders WHERE status IN ('issued', 'reissue_pending') AND term_end < ?";
         if (!$this->db->row($due, [$now]) && !$this->db->row($expired, [$now])) {
             return; // 書き込みロックを取らずに済ませる
         }
@@ -337,7 +355,7 @@ final class Orders
         try {
             $this->db->transaction(function () use ($due, $expired, $now): void {
                 foreach ($this->db->all($due, [$now]) as $row) {
-                    $this->issue($row['id']);
+                    $this->issueScheduled($row['id'], $row['order_id']);
                 }
                 foreach ($this->db->all($expired, [$now]) as $row) {
                     $this->expire($row['id']);
@@ -348,14 +366,41 @@ final class Orders
         }
     }
 
+    /** 予定時刻を過ぎた証明書を発行する。1 件の失敗で、ほかの注文や管理画面まで止めない。 */
+    private function issueScheduled(int $certificateId, int $orderId): void
+    {
+        try {
+            $this->db->savepoint(fn () => $this->issue($certificateId));
+        } catch (PDOException $e) {
+            throw $e; // この注文だけの問題ではない
+        } catch (Throwable $e) {
+            error_log("certmock: $e");
+            $this->db->update('certificates', $certificateId, ['auto_issue_at' => null]);
+            $this->audit(
+                'certificate.issue_failed',
+                "自動で発行できなかったため、手動での発行に切り替えました（{$e->getMessage()}）",
+                $orderId,
+                $certificateId
+            );
+        }
+    }
+
     // ---- 終了 ----
 
-    /** 契約期間を終わらせる。期限が来る前に呼び出せば、期限切れになったときの動作を確認できる。 */
+    /**
+     * 契約期間を終わらせる。期限が来る前に呼び出せば、期限切れになったときの動作を確認できる。
+     * 審査中の再発行は取りやめる。
+     */
     public function expire(int $orderId): void
     {
         $order = $this->required($this->find($orderId));
-        if ($order['status'] !== 'issued') {
+        if (!in_array($order['status'], ['issued', 'reissue_pending'], true)) {
             throw new LogicException('発行済みの注文ではありません。');
+        }
+        foreach ($this->certificates($orderId) as $certificate) {
+            if (in_array($certificate['status'], self::OPEN, true)) {
+                $this->close($certificate['id'], 'canceled', '契約期間の終了');
+            }
         }
         $this->db->update('orders', $orderId, ['term_end' => min($order['term_end'], time() - 1)]);
         $this->setOrderStatus($orderId, 'expired');
@@ -377,8 +422,11 @@ final class Orders
              WHERE certificate_id = ? AND type <> 'revoke' AND status = 'pending'",
             [$reason, time(), $certificateId]
         );
-        // 再発行だけを取りやめた場合、元の証明書は有効なまま
-        $this->setOrderStatus($certificate['order_id'], $certificate['kind'] === 'new' ? $status : 'issued');
+        // 再発行だけを取りやめた場合、注文は元の証明書の状態に戻る
+        $this->setOrderStatus(
+            $certificate['order_id'],
+            $certificate['kind'] === 'new' ? $status : $this->settledStatus($certificate['order_id'])
+        );
         $what = $certificate['kind'] === 'new' ? '注文' : '再発行';
         $this->audit(
             'certificate.' . ($status === 'rejected' ? 'reject' : 'cancel'),
@@ -389,8 +437,8 @@ final class Orders
         );
     }
 
-    /** 発行済みの証明書を失効する。$closeOrder なら注文も終了する。 */
-    public function revoke(int $certificateId, bool $closeOrder, string $reason = ''): void
+    /** 発行済みの証明書を 1 枚だけ失効する。Sectigo では注文も終わることがある（settledStatus() を参照）。 */
+    public function revoke(int $certificateId, string $reason = ''): void
     {
         $certificate = $this->required($this->certificate($certificateId));
         if ($certificate['status'] !== 'issued') {
@@ -399,8 +447,9 @@ final class Orders
         $this->db->update('certificates', $certificateId, [
             'status' => 'revoked', 'closed_at' => time(), 'close_reason' => $reason,
         ]);
-        if ($closeOrder) {
-            $this->setOrderStatus($certificate['order_id'], 'revoked');
+        $order = $this->required($this->find($certificate['order_id']));
+        if ($order['status'] !== 'reissue_pending' && $this->settledStatus($order['id']) === 'revoked') {
+            $this->setOrderStatus($order['id'], 'revoked');
         }
         $this->audit(
             'certificate.revoke',
@@ -416,7 +465,7 @@ final class Orders
     {
         foreach ($this->certificates($orderId) as $certificate) {
             if ($certificate['status'] === 'issued') {
-                $this->revoke($certificate['id'], true, $reason);
+                $this->revoke($certificate['id'], $reason);
             } elseif (in_array($certificate['status'], self::OPEN, true)) {
                 $this->close($certificate['id'], 'canceled', $reason);
             }
@@ -435,6 +484,17 @@ final class Orders
         array $detail = []
     ): void {
         $this->log->audit($this->operation, $action, $message, $orderId, $certificateId, $detail);
+    }
+
+    /**
+     * 発行したことのある注文の、審査中の証明書がないときの状態。
+     * Sectigo では、最後に発行した証明書を失効すると注文も終わる。DigiCert では注文は有効なままで、再発行できる。
+     */
+    private function settledStatus(int $orderId): string
+    {
+        $order = $this->required($this->find($orderId));
+        $current = $this->required($this->certificate((int) $order['certificate_id']));
+        return $order['provider'] === 'sectigo' && $current['status'] === 'revoked' ? 'revoked' : 'issued';
     }
 
     private function setOrderStatus(int $orderId, string $status): void
@@ -480,7 +540,7 @@ final class Orders
         $csr = $certificate['csr'];
         return [
             'common_name' => $certificate['common_name'],
-            'dns_names' => json_encode(array_values($certificate['dns_names']), JSON_UNESCAPED_SLASHES),
+            'dns_names' => json_encode(array_values($certificate['dns_names']), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
             'csr' => $csr->pem(),
             'csr_hash' => $csr->hash('sha256'),
             'key_hash' => $csr->keyHash(),

@@ -13,16 +13,14 @@ final class Dcv
     private const SECTIGO_FILE = '/.well-known/pki-validation/';
 
     /**
-     * @param array<string,mixed> $certificate
+     * @param string $unique uniqueValue
      * @param array<string,mixed> $dcv
      * @return array<string,string> 項目名 => 値
      */
-    public static function expected(string $provider, array $certificate, array $dcv): array
+    public static function expected(string $provider, Csr $csr, string $unique, array $dcv): array
     {
         $host = Names::withoutWildcard($dcv['dns_name']);
-        $csr = Csr::parse($certificate['csr']);
         $sha256 = $csr->hash('sha256');
-        $unique = $certificate['unique_value'];
         switch ($dcv['method']) {
             case 'HTTP_CSR_HASH':
             case 'HTTPS_CSR_HASH':

@@ -29,8 +29,6 @@ final class Request
     public array $query = [];
     /** @var array<string,mixed> */
     public array $post = [];
-    /** @var array<string,string> */
-    public array $cookies = [];
 
     public static function capture(): self
     {
@@ -54,12 +52,6 @@ final class Request
 
         parse_str((string) ($server['QUERY_STRING'] ?? ''), $r->query);
         $r->parseForm($isCli);
-        foreach (explode(';', (string) ($r->headers['cookie'] ?? '')) as $pair) {
-            [$name, $value] = array_pad(explode('=', trim($pair), 2), 2, '');
-            if ($name !== '') {
-                $r->cookies[$name] = rawurldecode($value);
-            }
-        }
         return $r;
     }
 
@@ -132,13 +124,25 @@ final class Request
         }
         if (stripos($this->contentType, 'multipart/form-data') === 0) {
             // PHP の curl で CURLOPT_POSTFIELDS に配列を渡すとこの形式になる。
-            $this->post = $isCli ? self::parseMultipart($this->contentType, $this->body) : $_POST;
+            $this->post = $isCli ? self::parseMultipart($this->contentType, $this->body) : $_POST + self::uploadedFiles();
             if ($this->body === '') {
                 $this->body = http_build_query($this->post); // Web の SAPI では生の本文を取得できない
             }
         } elseif ($this->contentType === '' || stripos($this->contentType, 'application/x-www-form-urlencoded') === 0) {
             parse_str($this->body, $this->post);
         }
+    }
+
+    /** ファイルとして送られた値（curl -F 'csr=@server.csr' など）。PHP は $_POST に入れない。 @return array<string,string> */
+    private static function uploadedFiles(): array
+    {
+        $fields = [];
+        foreach ($_FILES as $name => $file) {
+            if (is_string($file['tmp_name']) && is_uploaded_file($file['tmp_name'])) {
+                $fields[$name] = (string) file_get_contents($file['tmp_name']);
+            }
+        }
+        return $fields;
     }
 
     /** @return array<string,string> */

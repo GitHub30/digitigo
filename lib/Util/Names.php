@@ -48,7 +48,13 @@ final class Names
     public static function isFqdn(string $name): bool
     {
         return strlen($name) <= 253
-            && preg_match('/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/i', $name) === 1;
+            && preg_match('/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/iD', $name) === 1;
+    }
+
+    /** 社内ネットワークで使うサーバーの名前として扱えるか（server01 など。公開 DNS では使えない _ も認める）。 */
+    public static function isHostName(string $name): bool
+    {
+        return strlen($name) <= 253 && preg_match('/^[a-z0-9_-]{1,63}(?:\.[a-z0-9_-]{1,63})*$/iD', $name) === 1;
     }
 
     /**

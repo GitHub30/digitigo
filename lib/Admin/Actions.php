@@ -8,6 +8,7 @@ use CertMock\Digicert\Approvals;
 use CertMock\Http\Request;
 use CertMock\Orders;
 use CertMock\Services;
+use CertMock\Util\Secrets;
 use InvalidArgumentException;
 use LogicException;
 
@@ -22,6 +23,8 @@ final class Actions
         'revoke' => 'revoke', 'revoke_order' => 'revokeOrder', 'expire' => 'expire',
         'save_settings' => 'saveSettings', 'clear_logs' => 'clearLogs', 'clear_orders' => 'clearOrders',
     ];
+    /** データを大量に削除する操作 */
+    private const CLEARING = ['clear_logs', 'clear_orders'];
 
     private Services $app;
     private Orders $orders;
@@ -47,7 +50,7 @@ final class Actions
         }
         $method = self::ACTIONS[$action];
         try {
-            return $this->app->db->transaction(fn (): array => $this->$method());
+            $next = $this->app->db->transaction(fn (): array => $this->$method());
         } catch (LogicException $e) {
             if ($e instanceof InvalidArgumentException) {
                 throw $e;
@@ -57,6 +60,10 @@ final class Actions
         } catch (ApiError $e) {
             throw new InvalidArgumentException("状態が変わったため実行できませんでした。（{$e->errors[0]['message']}）");
         }
+        if (in_array($action, self::CLEARING, true)) {
+            $this->app->db->vacuum();
+        }
+        return $next;
     }
 
     private function approveRequest(): array
@@ -102,18 +109,10 @@ final class Actions
         return $this->orderOfCertificate();
     }
 
-    /** 証明書を 1 枚だけ失効する。Sectigo では、最新の証明書を失効すると注文も終わる。 */
     private function revoke(): array
     {
-        $certificate = $this->orders->certificate($this->id());
-        if ($certificate === null) {
-            throw new InvalidArgumentException('証明書が見つかりません。');
-        }
-        $order = $this->orders->find($certificate['order_id']);
-        $closesOrder = $order['provider'] === 'sectigo'
-            && $this->orders->latestCertificate($order['id'])['id'] === $certificate['id'];
-        $this->orders->revoke($certificate['id'], $closesOrder, $this->input('comment'));
-        return self::orderPage($order['id']);
+        $this->orders->revoke($this->id(), $this->input('comment'));
+        return $this->orderOfCertificate();
     }
 
     private function revokeOrder(): array
@@ -134,14 +133,14 @@ final class Actions
         $values = [];
         foreach (['dv' => 'DV', 'ov' => 'OV', 'ev' => 'EV'] as $validation => $label) {
             $delay = $this->input("issue_delay_$validation");
-            if ($delay !== '' && !preg_match('/^\d{1,8}$/', $delay)) {
+            if ($delay !== '' && !preg_match('/^\d{1,8}$/D', $delay)) {
                 throw new InvalidArgumentException("{$label} の発行までの秒数は 0 以上の整数で入力してください。");
             }
             $values["issue_delay_$validation"] = $delay;
         }
         foreach (['max_cert_days' => '証明書の最大有効日数', 'log_limit' => 'HTTP ログの保存件数'] as $name => $label) {
             $number = $this->input($name);
-            if (!preg_match('/^[1-9]\d{0,6}$/', $number)) {
+            if (!preg_match('/^[1-9]\d{0,6}$/D', $number)) {
                 throw new InvalidArgumentException("{$label}は 1 以上の整数で入力してください。");
             }
             $values[$name] = $number;
@@ -160,7 +159,7 @@ final class Actions
         if ($values['sectigo_login'] === '') {
             $values['sectigo_password_hash'] = '';
         } elseif ($password !== '') {
-            $values['sectigo_password_hash'] = password_hash($password, PASSWORD_DEFAULT);
+            $values['sectigo_password_hash'] = Secrets::hash($password);
         } elseif ($settings->get('sectigo_password_hash') === '') {
             throw new InvalidArgumentException('loginName を限定する場合は、loginPassword も入力してください。');
         }
@@ -168,7 +167,7 @@ final class Actions
         if ($this->input('digicert_any_key') === '1') {
             $values['digicert_api_key_hash'] = '';
         } elseif ($key !== '') {
-            $values['digicert_api_key_hash'] = password_hash($key, PASSWORD_DEFAULT);
+            $values['digicert_api_key_hash'] = Secrets::hash($key);
         }
 
         $changes = [];

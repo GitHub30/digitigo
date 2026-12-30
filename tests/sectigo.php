@@ -8,6 +8,20 @@ $collect = static function (Mock $mock, string $order): array {
     return array_reverse(pems($reply->body));
 };
 
+/** CollectSSL で分かる状態。0 = 審査中、1 = 発行済み、-20 = 却下、-21 = 失効 @param array<string,string> $certificate */
+$status = static fn (Mock $mock, array $certificate): string
+    => $mock->sectigo('download/CollectSSL', $certificate + ['queryType' => 0])->lines()[0];
+
+/** 発行したあと、別の鍵での再発行を申請した注文 @return array{0:string, 1:string, 2:string} [注文番号, 発行済みの証明書 ID, 審査中の証明書 ID] */
+$reissuing = static function (Mock $mock, string $name): array {
+    $show = ['showCertificateID' => 'Y', 'responseFormat' => 1];
+    $order = $mock->sectigo('!AutoApplySSL', ['product' => 488, 'csr' => csr($name)] + $show + Mock::sectigoDefaults())->form();
+    $mock->press('issue', $order['orderNumber']);
+    $csr = csr($name, [], 'new');
+    $reissue = $mock->sectigo('!AutoReplaceSSL', ['orderNumber' => $order['orderNumber'], 'csr' => $csr] + $show)->form();
+    return [$order['orderNumber'], $order['certificateID'], $reissue['certificateID']];
+};
+
 return [
     'DV を注文し、審査中から発行済みになるまで' => function (Mock $mock): void {
         $reply = $mock->sectigo('!AutoApplySSL', [
@@ -97,6 +111,10 @@ return [
             $certificate['subject']['businessCategory'], $certificate['subject']['serialNumber'],
         ]);
         contains('2.23.140.1.1', $certificate['extensions']['certificatePolicies']);
+
+        $order = $mock->sectigoOrder(['joiCountryName' => 'JP', 'companyNumber' => '東京 第123号'] + $params);
+        $mock->press('issue', $order);
+        same('東京 第123号', openssl_x509_parse($collect($mock, $order)[0])['subject']['serialNumber']);
     },
 
     'マルチドメインの注文と再発行' => function (Mock $mock) use ($collect): void {
@@ -137,6 +155,49 @@ return [
         verify($collect($mock, $order), $names, 'new');
     },
 
+    '再発行を申請し直しても、同じ鍵で認証したドメインは認証済みのまま' => function (Mock $mock): void {
+        $csr = csr('again.example.com');
+        $order = $mock->sectigoOrder(['product' => 488, 'csr' => $csr]);
+        $mock->press('issue', $order);
+        foreach (['1 回目', '2 回目'] as $label) {
+            $reply = $mock->sectigo('!AutoReplaceSSL', ['orderNumber' => $order, 'csr' => $csr]);
+            same('0', $reply->lines()[0], $reply->body);
+            contains('2 件中 2 件完了', $mock->admin(['page' => 'order', 'id' => $order])->body);
+        }
+    },
+
+    '再発行の審査中に失効すると、発行済みの証明書が失効する' => function (Mock $mock) use ($status, $reissuing): void {
+        [$order, $first, $second] = $reissuing($mock, 'during.example.com');
+        same(['0'], $mock->sectigo('!AutoRevokeSSL', ['orderNumber' => $order])->lines());
+        same(['-21', '0'], [$status($mock, ['certificateID' => $first]), $status($mock, ['certificateID' => $second])]);
+        same('再発行の審査中', $mock->status($order));
+        $mock->press('issue', $order);
+        same(['1', '発行済み'], [$status($mock, ['orderNumber' => $order]), $mock->status($order)]);
+
+        // 発行済みの証明書がもうなければ、再発行を取り下げる。有効な証明書はなくなるので、注文も終わる
+        [$order, $first, $second] = $reissuing($mock, 'during2.example.com');
+        $mock->sectigo('!AutoRevokeSSL', ['orderNumber' => $order]);
+        same(['0'], $mock->sectigo('!AutoRevokeSSL', ['orderNumber' => $order])->lines());
+        same(['-21', '-20'], [$status($mock, ['certificateID' => $first]), $status($mock, ['certificateID' => $second])]);
+        same(['-21', '失効'], [$status($mock, ['orderNumber' => $order]), $mock->status($order)]);
+        $mock->sectigoFails('-21', '!AutoRevokeSSL', ['orderNumber' => $order]);
+        $mock->sectigoFails('-4', '!AutoReplaceSSL', ['orderNumber' => $order, 'csr' => csr('during2.example.com')]);
+    },
+
+    '再発行が却下されても、元の証明書を受け取れて、失効もできる' => function (Mock $mock) use ($status, $reissuing): void {
+        $revoke = [
+            'API' => static fn (string $order): array => $mock->sectigo('!AutoRevokeSSL', ['orderNumber' => $order])->lines(),
+            '管理画面' => static fn (string $order): string => $mock->press('revoke', $order),
+        ];
+        foreach ($revoke as $label => $run) {
+            [$order] = $reissuing($mock, 'rejected.example.com');
+            $mock->press('reject', $order);
+            same(['1', '発行済み'], [$status($mock, ['orderNumber' => $order]), $mock->status($order)], $label);
+            $run($order);
+            same(['-21', '失効'], [$status($mock, ['orderNumber' => $order]), $mock->status($order)], $label);
+        }
+    },
+
     '証明書の形式（ZIP、Netscape、PKCS#7）' => function (Mock $mock): void {
         $order = $mock->sectigoOrder(['product' => 488, 'csr' => csr('types.example.com')]);
         $mock->press('issue', $order);
@@ -152,6 +213,16 @@ return [
             'orderNumber' => $order, 'queryType' => 1, 'responseType' => 1,
         ])->body);
         $mock->sectigoFails('-4', 'download/CollectSSL', ['orderNumber' => $order, 'queryType' => 2, 'responseType' => 0]);
+
+        // ブラウザーがページやスクリプトとして開く形式は受け付けない
+        foreach (['text/html', 'application/xhtml+xml', 'image/svg+xml', 'text/javascript', 'multipart/x-mixed-replace'] as $type) {
+            $mock->sectigoFails('-4', 'download/CollectSSL', [
+                'orderNumber' => $order, 'queryType' => 2, 'responseMimeType' => $type,
+            ]);
+        }
+        $type = 'application/x-x509-ca-cert';
+        $reply = $mock->sectigo('download/CollectSSL', ['orderNumber' => $order, 'queryType' => 2, 'responseMimeType' => $type]);
+        same($type, $reply->headers['content-type']);
     },
 
     '失効と、発行前の取り下げ' => function (Mock $mock): void {
@@ -188,6 +259,16 @@ return [
         contains('http://mail.example.com/.well-known/pki-validation/', $mock->admin(['page' => 'order', 'id' => $order])->body);
     },
 
+    '認証方法を変更できるのは、認証が済んでいない名前だけ' => function (Mock $mock): void {
+        $order = $mock->sectigoOrder(['product' => 24, 'csr' => csr('partly.example.com')]); // www.partly.example.com も含まれる
+        $mock->press('approve_domain', $order);
+        $update = ['orderNumber' => $order, 'newMethod' => 'CNAME_CSR_HASH'];
+        same('0', $mock->sectigo('!AutoUpdateDCV', $update)->form()['errorCode']);
+        same(1, substr_count($mock->admin(['page' => 'order', 'id' => $order])->body, '<code>CNAME_CSR_HASH</code>'));
+        $mock->press('approve_domain', $order);
+        $mock->sectigoFails('-47', '!AutoUpdateDCV', $update);
+    },
+
     'パラメーターのエラー' => function (Mock $mock): void {
         $valid = ['product' => 488, 'csr' => csr('error.example.com')] + Mock::sectigoDefaults();
         $cases = [
@@ -213,11 +294,53 @@ return [
         $mock->sectigoOrder(['uniqueValue' => 'unique1'] + $valid);
         $mock->sectigoFails('-55', '!AutoApplySSL', ['uniqueValue' => 'unique1'] + $valid);
         $mock->sectigoFails('-4', 'download/CollectSSL', ['orderNumber' => 1, 'queryType' => 0]);
+        $mock->sectigoFails('-4', '!AutoApplySSL', ['product' => 335, 'csr' => csr('error.example.com', ["error.example.com\n"])] + $valid);
+    },
+
+    '社内用の証明書に使えるのは、ホスト名とプライベート IP アドレスだけ' => function (Mock $mock): void {
+        $params = ['product' => 44, 'csr' => csr('ignored')] + Mock::sectigoDefaults();
+        foreach (['server01', 'file_server', '192.168.1.10'] as $name) {
+            $mock->sectigoOrder(['commonName' => $name] + $params);
+        }
+        $cases = ["\xFFhost" => '-4', '<b>host</b>' => '-4', 'my host' => '-4', '*' => '-5', 'www.example.com' => '-18', '8.8.8.8' => '-19'];
+        foreach ($cases as $name => $code) {
+            same($code, $mock->sectigo('!AutoApplySSL', ['commonName' => $name] + $params)->lines()[0], bin2hex($name));
+        }
+    },
+
+    'CSR はファイルとしても送れる' => function (Mock $mock, ?Server $server): void {
+        $body = '';
+        foreach (['product' => 488, 'csr' => csr('upload.example.com')] + Mock::LOGIN + Mock::sectigoDefaults() as $name => $value) {
+            $file = $name === 'csr' ? '; filename="server.csr"' : '';
+            $body .= "--boundary\r\nContent-Disposition: form-data; name=\"$name\"$file\r\n\r\n$value\r\n";
+        }
+        $body .= "--boundary--\r\n";
+        $type = 'multipart/form-data; boundary=boundary';
+        same('0', $mock->send('POST', "{$mock->url}/!AutoApplySSL", $body, ["Content-Type: $type"])->lines()[0]);
+        if ($server !== null) {
+            same('0', $server->cgi('POST', '/!AutoApplySSL', $type, $body)->lines()[0]);
+        }
     },
 
     '他の loginName の注文は見えない' => function (Mock $mock): void {
         $order = $mock->sectigoOrder(['product' => 488, 'csr' => csr('owner.example.com')]);
         $mock->sectigoFails('-4', 'download/CollectSSL', ['orderNumber' => $order, 'queryType' => 0, 'loginName' => 'someone-else']);
+    },
+
+    'saspSessionID で出した注文は、loginName でも扱える' => function (Mock $mock) use ($status): void {
+        $number = 'FON-' . bin2hex(random_bytes(4));
+        $session = ['loginName' => '', 'loginPassword' => '', 'saspSessionID' => 'session-id-0001'];
+        $params = ['product' => 488, 'csr' => csr('session.example.com'), 'foreignOrderNumber' => $number];
+        $order = $mock->sectigoOrder($session + $params);
+        $mock->press('issue', $order);
+        same('1', $status($mock, ['orderNumber' => $order]));
+        $mock->sectigoFails('-4', '!AutoApplySSL', ['checkFONIsUnique' => 'Y'] + $params + Mock::sectigoDefaults());
+        same(['0'], $mock->sectigo('!AutoRevokeSSL', ['orderNumber' => $order, 'saspSessionID' => 'session-id-0002'] + $session)->lines());
+        $mock->sectigoFails('-21', '!AutoRevokeSSL', ['orderNumber' => $order]);
+
+        $order = $mock->sectigoOrder(['foreignOrderNumber' => ''] + $params);
+        same(['0'], $mock->sectigo('!AutoRevokeSSL', ['orderNumber' => $order] + $session)->lines());
+        same('-20', $status($mock, ['orderNumber' => $order]));
     },
 
     '設定: 認証情報の限定、HTTPS の強制、DV の組織情報' => function (Mock $mock): void {

@@ -8,6 +8,12 @@ $latestLog = static function (Mock $mock, array $filter = []): string {
     return $mock->admin(['page' => 'http_detail', 'id' => $m[1]])->body;
 };
 
+/** 最新の HTTP ログに残っている本文 @param string $type request または response */
+$loggedBody = static function (Mock $mock, string $type): string {
+    preg_match('/page=http_detail&amp;id=(\d+)/', $mock->admin(['page' => 'http'])->body, $m);
+    return $mock->admin(['page' => 'download', 'type' => $type, 'id' => $m[1]])->body;
+};
+
 return [
     'すべてのページが開く' => function (Mock $mock): void {
         foreach (['', 'home', 'http', 'audit', 'orders', 'settings'] as $page) {
@@ -33,6 +39,75 @@ return [
         contains('not_found|order', $page);
         contains(substr(Mock::API_KEY, 0, 4) . '********', $page);
         check(strpos($page, Mock::API_KEY) === false, 'API キーが残っています');
+    },
+
+    '秘密の値は、書き方や送り方が違っても伏せられる' => function (Mock $mock, ?Server $server) use ($latestLog): void {
+        $secret = 'S3cr3t' . bin2hex(random_bytes(4));
+        $form = 'application/x-www-form-urlencoded';
+        $json = 'application/json';
+        $requests = [
+            'フォーム' => [$form, "loginName=visible&loginPassword=$secret&product=488"],
+            '空白や記号を含む値' => [$form, "loginName=visible&loginPassword=a $secret\n;$secret=$secret&product=488"],
+            '符号化した名前' => [$form, "loginName=visible&login%50assword=$secret"],
+            '書き間違えた名前' => [$form, "loginName=visible&loginPasswd=$secret&Password=$secret&login_pass=$secret"],
+            'セッション' => [$form, "loginName=visible&saspSessionID=$secret&SID=$secret"],
+            'JSON' => [$json, json_encode(['comments' => 'visible', 'login' => [['password' => $secret, 'client_secret' => [$secret]]]])],
+            'カード番号' => [$json, '{"comments":"visible","credit_card":{"cvv":"' . $secret . '","a":{"b":1},"number":"' . $secret . '"}}'],
+            '途中で切れた JSON' => [$json, '{"comments":"visible","credit_card":{"number":"' . $secret . '"},"p\u0061ssword":"' . $secret],
+            'XML' => ['text/xml', "<order><name>visible</name><loginPassword>$secret</loginPassword></order>"],
+        ];
+        foreach ($requests as $label => [$type, $body]) {
+            $headers = ["Content-Type: $type", "X-Api-Key: $secret", "Referer: http://localhost/?loginPassword=$secret"];
+            $mock->send('POST', "{$mock->url}/!AutoApplySSL?name=visible&apiKey=$secret", $body, $headers);
+            $page = $latestLog($mock);
+            lacks($secret, $page, $label);
+            same(true, substr_count($page, 'visible') >= 2, "{$label}: 関係のない値まで消えています");
+        }
+        if ($server !== null) {
+            // CGI でだけ、multipart の本文をそのまま記録する
+            foreach (["\r\n", "\n"] as $eol) {
+                $body = "--x{$eol}Content-Disposition: form-data; name=loginName{$eol}{$eol}visible{$eol}"
+                    . "--x{$eol}Content-Disposition: form-data; name=loginPassword{$eol}{$eol}$secret{$eol}--x--$eol";
+                $server->cgi('POST', '/!AutoApplySSL', 'multipart/form-data; boundary=x', $body);
+                lacks($secret, $latestLog($mock));
+                contains('visible', $latestLog($mock));
+            }
+        }
+    },
+
+    '大きすぎる本文は、先頭だけを記録する' => function (Mock $mock, ?Server $server) use ($loggedBody): void {
+        $size = 1536 * 1024;
+        $body = json_encode(['note' => str_repeat('あ', intdiv($size, 3))], JSON_UNESCAPED_UNICODE);
+        $headers = ['X-DC-DEVKEY: x', 'Content-Type: application/json'];
+        if ($mock->send('POST', "{$mock->url}/order/certificate/ssl_basic", $body, $headers)->status === 413) {
+            throw new Skipped('Web サーバーの設定で、大きな本文は受け付けない');
+        }
+        $logged = $loggedBody($mock, 'request');
+        check(strlen($logged) < 1100 * 1024, strlen($logged) . ' バイトも記録しています');
+        same([1, substr($body, 0, 1024)], [preg_match('//u', $logged), substr($logged, 0, 1024)]);
+        contains(number_format(strlen($body)) . ' バイト', substr($logged, -200));
+
+        // 消去すると、データベースのファイルも小さくなる
+        if ($server !== null) {
+            $before = filesize($server->databaseFile());
+            $mock->adminPost('clear_logs');
+            clearstatcache();
+            check(filesize($server->databaseFile()) < $before - 1024 * 1024, 'ファイルが小さくなっていません');
+        }
+    },
+
+    'ログを保存できなくても、処理の結果は返る' => function (Mock $mock, ?Server $server): void {
+        if ($server === null) {
+            throw new Skipped('動作中のサーバーのデータベースは変更しない');
+        }
+        $server->sql("CREATE TRIGGER disk_full BEFORE UPDATE ON http_log BEGIN SELECT RAISE(ABORT, 'disk is full'); END");
+        try {
+            $order = $mock->sectigoOrder(['product' => 488, 'csr' => csr('disk.example.com')]);
+        } finally {
+            $server->sql('DROP TRIGGER disk_full');
+        }
+        contains('disk is full', $server->errors());
+        same('審査中', $mock->status($order));
     },
 
     'ログを絞り込める' => function (Mock $mock): void {
@@ -108,10 +183,62 @@ return [
         contains('未発行の証明書ではありません', $reply->body);
     },
 
-    'CSRF トークンがなければ操作できない' => function (Mock $mock): void {
-        same(403, $mock->adminPost('clear_orders', [], 'wrong')->status);
-        $headers = ['Content-Type: application/x-www-form-urlencoded'];
-        same(403, $mock->send('POST', $mock->adminUrl, 'action=clear_orders&csrf=', $headers)->status);
+    '発行できない注文があっても、ほかの注文と管理画面には影響しない' => function (Mock $mock, ?Server $server): void {
+        if ($server === null) {
+            throw new Skipped('動作中のサーバーのデータは壊さない');
+        }
+        $broken = $mock->sectigoOrder(['product' => 488, 'csr' => csr('broken.example.com')]);
+        $order = $mock->sectigoOrder(['product' => 488, 'csr' => csr('fine.example.com')]);
+        $server->sql("UPDATE certificates SET common_name = '', dns_names = '0' WHERE order_id = ?", [$broken]);
+        $server->sql('UPDATE certificates SET auto_issue_at = 1 WHERE order_id IN (?, ?)', [$broken, $order]);
+        same(['発行済み', '審査中'], [$mock->status($order), $mock->status($broken)]);
+        contains('ドメイン名を読み取れません', $server->errors());
+        same(200, $mock->admin(['page' => 'orders'])->status);
+        contains('certificate.issue_failed', $mock->admin(['page' => 'audit', 'order' => $broken])->body);
+        same('0', $mock->sectigo('!GetDCVEmailAddressList', ['domainName' => 'example.com'])->lines()[0]);
+        same(303, $mock->adminPost('clear_orders')->status);
+        same(404, $mock->admin(['page' => 'order', 'id' => $broken])->status);
+    },
+
+    '管理画面のフォームから送られた操作だけを実行する' => function (Mock $mock, ?Server $server): void {
+        // 別の場所に設置したモックの値
+        $other = $server === null ? str_repeat('0', 32) : (new Mock("{$server->url}/index.cgi"))->adminToken();
+        $press = static function (string $csrf) use ($mock, $other): int {
+            // Cookie はポート番号を区別しないので、同じホストの別のポートで動くページは、好きな値の Cookie を送らせられる
+            $headers = ['Content-Type: application/x-www-form-urlencoded', "Cookie: certmock_csrf=$other"];
+            return $mock->send('POST', $mock->adminUrl, "action=no_such_action$csrf", $headers)->status;
+        };
+        foreach (['', '&csrf=', '&csrf[]=x', "&csrf=$other"] as $csrf) {
+            same(403, $press($csrf), $csrf);
+        }
+        same(400, $press("&csrf={$mock->adminToken()}")); // 不明な操作として断られる
+    },
+
+    '限定した認証情報は、長い値でも最後まで確かめる' => function (Mock $mock, ?Server $server): void {
+        $long = str_repeat('a', 72);
+        $mock->settings([
+            'digicert_any_key' => '0', 'digicert_api_key' => "{$long}1",
+            'sectigo_login' => 'reseller', 'sectigo_password' => "{$long}1",
+        ]);
+        $list = static fn (string $password): string
+            => $mock->sectigo('!GetDCVEmailAddressList', ['domainName' => 'example.com', 'loginPassword' => $password])->lines()[0];
+        same([200, 401, 401], array_map(
+            static fn (string $key): int => $mock->digicert('GET', 'product', null, $key)->status,
+            ["{$long}1", "{$long}2", $long]
+        ));
+        same(['0', '-16', '-16'], array_map($list, ["{$long}1", "{$long}2", $long]));
+
+        // 以前の版で保存した設定も、そのまま使える
+        if ($server !== null) {
+            $server->sql(
+                "UPDATE settings SET value = ? WHERE name IN ('digicert_api_key_hash', 'sectigo_password_hash')",
+                [password_hash('saved-before', PASSWORD_DEFAULT)]
+            );
+            same([200, 401], [
+                $mock->digicert('GET', 'product', null, 'saved-before')->status, $mock->digicert('GET', 'product', null, 'wrong')->status,
+            ]);
+            same(['0', '-16'], [$list('saved-before'), $list('wrong')]);
+        }
     },
 
     '初期設定では、管理画面で操作するまで発行されない' => function (Mock $mock, ?Server $server): void {

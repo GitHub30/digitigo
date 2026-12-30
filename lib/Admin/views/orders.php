@@ -31,7 +31,7 @@ $pagerHtml = $this->render('_pager', ['pager' => $pager, 'target' => 'orders', '
   <td><?= $this->provider($order['provider']) ?></td>
   <td><?= strtoupper($order['validation']) ?></td>
   <td><?= $this->e($order['product_name']) ?></td>
-  <td><?= $this->e($order['common_name'] !== '' ? $order['common_name'] : $order['dns_names'][0]) ?><?= $others > 0 ? " <small>他 {$others} 件</small>" : '' ?></td>
+  <td><?= $this->e($order['common_name'] !== '' ? $order['common_name'] : $order['dns_names'][0] ?? '') ?><?= $others > 0 ? " <small>他 {$others} 件</small>" : '' ?></td>
   <td><?= $this->statusHtml($order['status']) ?></td>
   <td class="nowrap"><?= $this->date($order['valid_till']) ?></td>
   <td class="nowrap"><?= $this->timeHtml($order['created_at']) ?></td>

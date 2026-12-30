@@ -219,6 +219,7 @@ final class Validation extends Handler
     /** @param array<int,array<string,mixed>> $rows 確認するドメイン認証 */
     private function check(array $rows): void
     {
+        $certificateIds = array_unique(array_column($rows, 'certificate_id'));
         $rows = array_filter($rows, static fn (array $row): bool => $row['status'] !== 'approved');
         foreach ($rows as $row) {
             if ($row['method'] === 'email') {
@@ -230,6 +231,10 @@ final class Validation extends Handler
         }
         foreach ($rows as $row) {
             $this->orders->approveDomain($row['id']);
+        }
+        // 再発行では、以前の認証を引き継いで、確認するドメインが 1 つも残っていないことがある
+        foreach ($certificateIds as $certificateId) {
+            $this->orders->issueIfValidated($certificateId);
         }
     }
 
@@ -290,7 +295,7 @@ final class Validation extends Handler
              JOIN certificates ON certificates.id = dcv.certificate_id
              JOIN orders ON orders.id = certificates.order_id
              WHERE dcv.domain_id = ? AND orders.provider = 'digicert' ORDER BY dcv.id DESC",
-            [(int) $domainId]
+            [self::id($domainId)]
         );
         if ($rows === []) {
             throw ApiError::notFound('domain');

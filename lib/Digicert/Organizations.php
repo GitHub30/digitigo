@@ -62,18 +62,18 @@ final class Organizations extends Handler
 
     public function show(string $id): Response
     {
-        return Response::json(self::details($this->find((int) $id)));
+        return Response::json(self::details($this->find(self::id($id))));
     }
 
     public function validation(string $id): Response
     {
-        return Response::json(['validations' => self::validationList($this->find((int) $id))]);
+        return Response::json(['validations' => self::validationList($this->find(self::id($id)))]);
     }
 
     /** 組織を認証に提出する。 */
     public function submit(string $id): Response
     {
-        $organization = $this->find((int) $id);
+        $organization = $this->find(self::id($id));
         $input = Input::fromRequest($this->request);
         [$validations, $verified] = self::readValidations($input);
         if ($validations === []) {
@@ -113,7 +113,10 @@ final class Organizations extends Handler
         $evSubmitted = false;
         if ($object->has('id')) {
             // 本番で使っている組織 ID をそのまま渡せるよう、知らない ID は（EV も提出済みの）仮の組織として扱う
-            $id = (int) $object->int('id');
+            $id = $object->int('id') ?? 0;
+            if ($id < 1) {
+                $object->invalid('id', 'The value must be the ID of an organization.');
+            }
             $existing = $this->row($id);
             $values = ['id' => $id, 'name' => "Mock Organization $id"] + self::PLACEHOLDER;
             $evSubmitted = $existing === null || array_key_exists('ev', self::decode($existing['validations']));
@@ -297,24 +300,27 @@ final class Organizations extends Handler
      * 認証が完了する時刻を決める。
      *
      * @param array<int,string> $types 認証に提出する種別
-     * @param bool $withOrder 注文に伴う提出か。自動発行しない設定なら、注文の組織認証と同時に完了する（時刻は null）
+     * @param bool $withOrder 注文に伴う提出か。注文の組織認証と同時に完了するので、時刻は決めない（null）
      * @return array<string,int|null> 種別 => 時刻
      */
     private function completions(array $types, bool $withOrder): array
     {
         $completions = [];
         foreach ($types as $type) {
-            $delay = $this->app->settings->issueDelay($type) ?? ($withOrder ? null : self::VALIDATION_DELAYS[$type]);
             if ($this->app->settings->enabled('digicert_prevalidated')) {
-                $delay = 0;
+                $completions[$type] = time();
+            } elseif ($withOrder) {
+                $completions[$type] = null;
+            } else {
+                $completions[$type] = time() + ($this->app->settings->issueDelay($type) ?? self::VALIDATION_DELAYS[$type]);
             }
-            $completions[$type] = $delay === null ? null : time() + $delay;
         }
         return $completions;
     }
 
     /**
      * 連絡先を差し替え、まだ提出されていない種別を認証に提出する。
+     * 注文に伴って提出しただけの種別（null）は、あらためて組織だけで提出すれば、注文の結果を待たずに完了する。
      *
      * @param array<string,mixed> $row
      * @param array<string,mixed> $contacts
@@ -323,9 +329,13 @@ final class Organizations extends Handler
      */
     private function save(array $row, array $contacts, array $validations): array
     {
+        $submitted = self::decode($row['validations']);
+        foreach ($validations as $type => $completedAt) {
+            $submitted[$type] = $submitted[$type] ?? $completedAt;
+        }
         $this->app->db->update('organizations', $row['id'], [
             'contacts' => Log::json($contacts + self::decode($row['contacts'])),
-            'validations' => Log::json(self::decode($row['validations']) + $validations),
+            'validations' => Log::json($submitted),
         ]);
         return $this->find($row['id']);
     }

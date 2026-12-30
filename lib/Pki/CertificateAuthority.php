@@ -253,6 +253,9 @@ final class CertificateAuthority
         $rdns = '';
         foreach (self::SUBJECT_ATTRIBUTES as $attribute => [$oid, $type]) {
             $value = $subject[$attribute] ?? '';
+            if ($type === Der::PRINTABLE_STRING && !preg_match("#^[A-Za-z0-9 '()+,./:=?-]*$#D", $value)) {
+                $type = Der::UTF8_STRING; // 「第123号」のような登記番号
+            }
             if ($value !== '') {
                 $rdns .= Der::set(Der::sequence(Der::oid($oid), Der::tlv($type, $value)));
             }

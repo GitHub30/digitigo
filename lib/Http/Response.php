@@ -47,7 +47,12 @@ final class Response
         } else {
             $headers['Content-Length'] = (string) strlen($body);
         }
-        $headers += ['Cache-Control' => 'no-store'];
+        $headers += [
+            'Cache-Control' => 'no-store',
+            // 応答には外部から届いた文字列も含まれるため、ブラウザーで開かれても、ページとして動かないようにする
+            'X-Content-Type-Options' => 'nosniff',
+            'Content-Security-Policy' => "default-src 'none'; sandbox",
+        ];
 
         while (ob_get_level() > 0 && ob_end_clean()) {
             // 途中で出力された警告などを応答に混ぜない

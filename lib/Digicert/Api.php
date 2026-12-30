@@ -5,8 +5,8 @@ namespace CertMock\Digicert;
 
 use CertMock\Http\Request;
 use CertMock\Http\Response;
-use CertMock\Log;
 use CertMock\Services;
+use CertMock\Util\Secrets;
 use Throwable;
 
 /** https://www.digicert.com/services/v2 のモック。 */
@@ -72,7 +72,7 @@ final class Api
     {
         try {
             $key = $request->header('X-DC-DEVKEY');
-            $this->app->operation->actorName = Log::maskSecret($key);
+            $this->app->operation->actorName = Secrets::mask($key);
             [$class, $method, $arguments] = $this->route($request);
             $this->authenticate($key);
             return $this->app->db->transaction(function () use ($request, $class, $method, $arguments): Response {
@@ -115,7 +115,7 @@ final class Api
     private function authenticate(string $key): void
     {
         $hash = $this->app->settings->get('digicert_api_key_hash');
-        if ($key === '' || ($hash !== '' && !password_verify($key, $hash))) {
+        if ($key === '' || ($hash !== '' && !Secrets::verify($key, $hash))) {
             throw new ApiError(401, 'access_denied|invalid_api_key', 'The API key is missing or invalid.');
         }
     }

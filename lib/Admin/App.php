@@ -13,8 +13,6 @@ use Throwable;
 /** 管理画面（admin.php）の入口。ログの閲覧と、審査や失効などの操作を提供する。 */
 final class App
 {
-    private const CSRF_COOKIE = 'certmock_csrf';
-
     private Request $request;
     private Services $app;
     private string $csrf;
@@ -28,8 +26,6 @@ final class App
     private function __construct(Request $request)
     {
         $this->request = $request;
-        $cookie = $request->cookies[self::CSRF_COOKIE] ?? '';
-        $this->csrf = is_string($cookie) && preg_match('/^[0-9a-f]{32}$/', $cookie) ? $cookie : bin2hex(random_bytes(16));
         $this->nonce = bin2hex(random_bytes(16));
     }
 
@@ -37,6 +33,7 @@ final class App
     {
         try {
             $this->app = new Services(new Operation('admin', $this->request->remoteAddr));
+            $this->csrf = $this->app->settings->adminToken();
             $this->app->orders->advance();
             return $this->request->method === 'POST' ? $this->post() : $this->get();
         } catch (Throwable $e) {
@@ -59,12 +56,15 @@ final class App
 
     private function post(): Response
     {
+        // ほかのページは、管理画面へ操作を送れても、中身は読めない。埋め込んだ値が付いていれば、この画面から送られたと分かる。
+        // Cookie との照合では、同じホストの別のポートで動くページを防げない（Cookie はポートを区別せず、書き換えられる）
         $token = $this->request->post['csrf'] ?? '';
-        if (!isset($this->request->cookies[self::CSRF_COOKIE]) || !is_string($token) || !hash_equals($this->csrf, $token)) {
-            return $this->message('操作できませんでした', '画面の有効期限が切れました。前の画面に戻り、再読み込みしてからやり直してください。', 403);
+        if (!is_string($token) || !hash_equals($this->csrf, $token)) {
+            return $this->message('操作できませんでした', '管理画面から送られた操作か確認できませんでした。前の画面に戻り、再読み込みしてからやり直してください。', 403);
         }
+        $action = $this->request->post['action'] ?? '';
         try {
-            $next = (new Actions($this->app, $this->request))->run((string) ($this->request->post['action'] ?? ''));
+            $next = (new Actions($this->app, $this->request))->run(is_string($action) ? $action : '');
         } catch (InvalidArgumentException $e) {
             return $this->message('操作できませんでした', $e->getMessage(), 400);
         }
@@ -96,7 +96,6 @@ final class App
         ]);
         return new Response($status, $html, [
             'Content-Type' => 'text/html; charset=UTF-8',
-            'Set-Cookie' => self::CSRF_COOKIE . "={$this->csrf}; Path=/; HttpOnly; SameSite=Strict",
             // ログには外部から届いた文字列が含まれるため、埋め込んだもの以外のスクリプトは動かさない
             'Content-Security-Policy' => "default-src 'none'; style-src 'nonce-{$this->nonce}'; script-src 'nonce-{$this->nonce}'; "
                 . "img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",

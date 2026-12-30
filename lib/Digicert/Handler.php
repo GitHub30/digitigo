@@ -41,6 +41,12 @@ abstract class Handler
         $this->account = $account;
     }
 
+    /** URL に書かれた ID。数字でなければ、存在しない ID として扱う。 */
+    protected static function id(string $value): int
+    {
+        return preg_match('/^\d{1,18}$/D', $value) === 1 ? (int) $value : 0;
+    }
+
     /**
      * 注文を ID で探す。主たる証明書の拇印とシリアル番号でも指定できる。
      *
@@ -48,7 +54,7 @@ abstract class Handler
      */
     protected function order(string $identifier): array
     {
-        $order = preg_match('/^\d{1,18}$/', $identifier) ? $this->orders->find((int) $identifier) : null;
+        $order = $this->orders->find(self::id($identifier));
         if ($order === null) {
             $order = Orders::decode($this->app->db->row(
                 "SELECT orders.* FROM orders JOIN certificates ON certificates.id = orders.certificate_id

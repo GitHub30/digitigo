@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace CertMock\Sectigo;
 
 use CertMock\Http\Response;
+use CertMock\Orders;
 use CertMock\Pki\Csr;
 use CertMock\Pki\CsrException;
 use CertMock\Util\Names;
@@ -138,15 +139,15 @@ final class Enrollment extends Handler
             'common_name' => $commonName, 'dns_names' => $names, 'csr' => $csr,
             'unique_value' => $this->uniqueValue($csr, $previous), 'subject' => $subject,
         ];
-        $dcv = $this->dcv($order['kind'], $names, $commonName);
+        $dcv = $this->reuseDcv($order['id'], $csr, $this->dcv($order['kind'], $names, $commonName));
         $this->checkForeignOrderNumber($order);
         $this->checkCallback();
 
-        if (in_array($previous['status'], ['needs_approval', 'pending'], true)) {
+        if (in_array($previous['status'], Orders::OPEN, true)) {
             $this->orders->amend($previous['id'], $certificate, $dcv);
             $certificateId = $previous['id'];
         } else {
-            $certificateId = $this->orders->reissue($order['id'], $certificate, $this->reuseDcv($order['id'], $csr, $dcv), true);
+            $certificateId = $this->orders->reissue($order['id'], $certificate, $dcv, true);
         }
         if ($this->params->has('foreignOrderNumber')) {
             $this->app->db->update('orders', $order['id'], ['external_number' => $this->params->get('foreignOrderNumber')]);
@@ -232,26 +233,30 @@ final class Enrollment extends Handler
         if ($name === '') {
             throw new ApiError(-8);
         }
-        if ($product === Products::INTRANET) {
-            if (Names::isFqdn(Names::withoutWildcard($name))) {
-                throw new ApiError(-18);
-            }
-            if (Names::isPublicIp($name)) {
-                throw new ApiError(-19);
-            }
-            return [$name, [$name]];
-        }
         if ($kind === 'wildcard' && !Names::isWildcard($name)) {
             throw new ApiError(-6);
         }
         if ($kind === 'single' && strpos($name, '*') !== false) {
             throw new ApiError(-5);
         }
+        $source = $this->params->has('commonName') ? 'commonName' : 'csr';
+        if ($product === Products::INTRANET) {
+            if (Names::isFqdn($name)) {
+                throw new ApiError(-18);
+            }
+            if (Names::isPublicIp($name)) {
+                throw new ApiError(-19);
+            }
+            if (!Names::isIp($name) && !Names::isHostName($name)) {
+                throw new ApiError(-4, $source);
+            }
+            return [$name, [$name]];
+        }
         if (Names::isIp($name)) {
             throw new ApiError(-35);
         }
         if (!Names::isFqdn(Names::withoutWildcard($name))) {
-            throw new ApiError(-4, $this->params->has('commonName') ? 'commonName' : 'csr');
+            throw new ApiError(-4, $source);
         }
         if ($this->params->flag('omitAdditionalFQDN')) {
             return [$name, [$name]];
@@ -385,7 +390,7 @@ final class Enrollment extends Handler
             $this->params->need('joiCountryName');
             $this->params->need('companyNumber');
             $date = $this->params->get('dateOfIncorporation');
-            if ($date !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+            if ($date !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/D', $date)) {
                 throw new ApiError(-4, 'dateOfIncorporation');
             }
         }
@@ -510,18 +515,18 @@ final class Enrollment extends Handler
         if ($number === '' || !$this->params->flag('checkFONIsUnique')) {
             return;
         }
-        $used = $this->app->db->value(
-            "SELECT id FROM orders WHERE provider = 'sectigo' AND account = ? AND external_number = ? AND id <> ?",
-            [$this->account, $number, $order['id'] ?? 0]
-        );
-        if ($used !== null) {
+        $accounts = array_column($this->app->db->all(
+            "SELECT DISTINCT account FROM orders WHERE provider = 'sectigo' AND external_number = ? AND id <> ?",
+            [$number, $order['id'] ?? 0]
+        ), 'account');
+        if (array_filter($accounts, [$this, 'owns']) !== []) {
             throw new ApiError(-4, 'foreignOrderNumber');
         }
     }
 
     private function checkCallback(): void
     {
-        if ($this->params->has('callbackMethod') && !preg_match('/^[TL]$/i', $this->params->get('callbackMethod'))) {
+        if ($this->params->has('callbackMethod') && !preg_match('/^[TL]$/iD', $this->params->get('callbackMethod'))) {
             throw new ApiError(-4, 'callbackMethod');
         }
         if ($this->params->flag('isCallbackCompleted') && !$this->params->flag('isAppRepValidated')) {

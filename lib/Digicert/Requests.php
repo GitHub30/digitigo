@@ -39,7 +39,7 @@ final class Requests extends Handler
 
     public function show(string $requestId): Response
     {
-        $row = $this->app->db->row('SELECT * FROM requests WHERE id = ?', [(int) $requestId]);
+        $row = $this->app->db->row('SELECT * FROM requests WHERE id = ?', [self::id($requestId)]);
         if ($row === null) {
             throw ApiError::notFound('request');
         }
@@ -66,13 +66,13 @@ final class Requests extends Handler
         $status = $input->choice('status', ['submitted', 'pending', 'approved', 'rejected'], '', true);
         $comment = $input->string('processor_comment', false, 65535);
         $input->check();
-        $orderId = $this->app->db->value('SELECT order_id FROM requests WHERE id = ?', [(int) $requestId]);
+        $orderId = $this->app->db->value('SELECT order_id FROM requests WHERE id = ?', [self::id($requestId)]);
         $this->app->operation->orderId = $orderId === null ? null : (int) $orderId;
         $approvals = new Approvals($this->app);
         if ($status === 'approved') {
-            $approvals->approve((int) $requestId, $comment);
+            $approvals->approve(self::id($requestId), $comment);
         } elseif ($status === 'rejected') {
-            $approvals->reject((int) $requestId, $comment);
+            $approvals->reject(self::id($requestId), $comment);
         } elseif ($orderId === null) {
             throw ApiError::notFound('request');
         }

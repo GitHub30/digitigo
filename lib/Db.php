@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace CertMock;
 
 use PDO;
+use PDOException;
 use PDOStatement;
 use RuntimeException;
 use Throwable;
@@ -192,8 +193,38 @@ final class Db
         }
     }
 
+    /**
+     * トランザクションの一部を実行する。例外が出たら、この部分の変更だけを取り消す。
+     *
+     * @template T
+     * @param callable():T $fn
+     * @return T
+     */
+    public function savepoint(callable $fn)
+    {
+        $this->pdo->exec('SAVEPOINT part');
+        try {
+            $result = $fn();
+            $this->pdo->exec('RELEASE part');
+            return $result;
+        } catch (Throwable $e) {
+            try {
+                $this->pdo->exec('ROLLBACK TO part');
+                $this->pdo->exec('RELEASE part');
+            } catch (Throwable $ignored) {
+                // SQLite 側でトランザクション全体が取り消された場合。元の例外を優先する
+            }
+            throw $e;
+        }
+    }
+
+    /** 削除した分だけファイルを小さくする。ほかのリクエストの処理中などでできなければ、次に削除したときに任せる。 */
     public function vacuum(): void
     {
-        $this->pdo->exec('VACUUM');
+        try {
+            $this->pdo->exec('VACUUM');
+        } catch (PDOException $e) {
+            error_log("certmock: {$e->getMessage()}");
+        }
     }
 }

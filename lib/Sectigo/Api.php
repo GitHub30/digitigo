@@ -6,11 +6,15 @@ namespace CertMock\Sectigo;
 use CertMock\Http\Request;
 use CertMock\Http\Response;
 use CertMock\Services;
+use CertMock\Util\Secrets;
 use Throwable;
 
 /** https://secure.trust-provider.com/products のモック。 */
 final class Api
 {
+    /** saspSessionID や SID で接続した利用者の名前は、この後ろに ID の先頭を付けたものになる */
+    public const SESSION = 'session ';
+
     private const TEXT_OR_FORM = ['0' => Reply::TEXT, '1' => Reply::FORM];
     private const FORM_ONLY = ['' => Reply::FORM];
 
@@ -121,11 +125,11 @@ final class Api
             if ($login !== '') {
                 throw new ApiError(-16);
             }
-            $this->app->operation->actorName = 'session ' . substr($session, 0, 4);
+            $this->app->operation->actorName = self::SESSION . substr($session, 0, 4);
         } else {
             $name = $params->need('loginName');
             $password = $params->need('loginPassword');
-            if ($login !== '' && ($name !== $login || !password_verify($password, $settings->get('sectigo_password_hash')))) {
+            if ($login !== '' && ($name !== $login || !Secrets::verify($password, $settings->get('sectigo_password_hash')))) {
                 throw new ApiError(-16);
             }
             $this->app->operation->actorName = $name;

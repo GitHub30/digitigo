@@ -8,6 +8,7 @@ use CertMock\Http\Request;
 use CertMock\Http\Response;
 use CertMock\Orders;
 use CertMock\Pki\CertificateAuthority;
+use CertMock\Pki\Csr;
 use CertMock\Services;
 use CertMock\Settings;
 
@@ -142,9 +143,10 @@ final class Pages
         }
         $certificates = array_reverse($this->app->orders->certificates($order['id']));
         $latest = $certificates[0];
+        $csr = Csr::parse($latest['csr']);
         $dcv = [];
         foreach ($this->app->orders->dcv($latest['id']) as $row) {
-            $dcv[] = $row + ['expected' => Dcv::expected($order['provider'], $latest, $row)];
+            $dcv[] = $row + ['expected' => Dcv::expected($order['provider'], $csr, $latest['unique_value'], $row)];
         }
         $renewedBy = $this->db->value('SELECT id FROM orders WHERE renewal_of = ? ORDER BY id DESC', [$order['id']]);
         return ["注文 {$order['id']}", 'order', [

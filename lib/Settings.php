@@ -75,4 +75,17 @@ final class Settings
         $this->db->run('INSERT OR REPLACE INTO settings (name, value) VALUES (?, ?)', [$name, $value]);
         $this->values[$name] = $value;
     }
+
+    /** 管理画面のフォームに埋め込む秘密の値。最初に使うときに作る。 */
+    public function adminToken(): string
+    {
+        $select = "SELECT value FROM settings WHERE name = 'admin_token'";
+        $token = $this->db->value($select);
+        if ($token === null) {
+            // 同時に作られたときは、先に保存されたほうを使う
+            $this->db->run("INSERT OR IGNORE INTO settings (name, value) VALUES ('admin_token', ?)", [bin2hex(random_bytes(16))]);
+            $token = (string) $this->db->value($select);
+        }
+        return $token;
+    }
 }

@@ -95,7 +95,7 @@ final class Approvals
             $this->app->orders->revokeAll($orderId, $reason);
         } elseif ($this->app->orders->certificate($certificateId)['status'] === 'issued') {
             // 証明書だけを失効した場合、注文は有効なままで再発行できる
-            $this->app->orders->revoke($certificateId, false, $reason);
+            $this->app->orders->revoke($certificateId, $reason);
         }
     }
 

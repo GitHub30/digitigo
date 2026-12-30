@@ -100,22 +100,13 @@ final class Ordering extends Handler
         $scope = $input->choice('certificate_dcv_scope', self::DCV_SCOPES, $order['params']['certificate_dcv_scope']);
         $dcv = $this->dcv($input, $certificate['dns_names'], $order['validation'], $scope);
         $usesAuthKey = $order['validation'] === 'dv' && $input->bool('use_auth_key');
+        $randomValue = $dcv[0]['token'] ?? null;
         $certificate['params'] += self::dcvParams($dcv[0]['method'], $usesAuthKey);
         $skipsApproval = $input->bool('skip_approval');
         $comments = $input->string('comments', false, 65535);
         $input->check();
         $certificate['csr'] = self::csr($certificate['csr']);
-
-        // この注文で認証したことのあるドメインは、もう一度認証しなくてよい
-        $approved = array_column($this->app->db->all(
-            "SELECT domains.name FROM dcv JOIN domains ON domains.id = dcv.domain_id
-             JOIN certificates ON certificates.id = dcv.certificate_id
-             WHERE certificates.order_id = ? AND dcv.status = 'approved'",
-            [$order['id']]
-        ), 'name');
-        foreach ($dcv as $i => $row) {
-            $dcv[$i]['approved'] = in_array($row['base'], $approved, true);
-        }
+        $dcv = $this->reuseDcv($order['id'], $dcv);
 
         $certificate['subject'] = $this->orders->latestCertificate($order['id'])['subject'];
         $isApproved = $skipsApproval || $this->app->settings->enabled('digicert_auto_approve');
@@ -131,8 +122,8 @@ final class Ordering extends Handler
         }
         if ($isApproved) {
             $approvals->proceed($certificateId);
-            if ($dcv[0]['method'] !== 'email') {
-                $response['dcv_random_value'] = $dcv[0]['token'];
+            if ($randomValue !== null) {
+                $response['dcv_random_value'] = $randomValue;
             }
         }
         return Response::json($response, 201);
@@ -475,6 +466,38 @@ final class Ordering extends Handler
             ] + $token;
         }
         return $rows;
+    }
+
+    /**
+     * この注文で認証したことのあるドメインは、もう一度認証しなくてよい。以前の認証を、その方法と一緒に引き継ぐ。
+     *
+     * @param array<int,array<string,mixed>> $dcv
+     * @return array<int,array<string,mixed>>
+     */
+    private function reuseDcv(int $orderId, array $dcv): array
+    {
+        $approved = $this->app->db->all(
+            "SELECT domains.name AS base, dcv.dns_name, dcv.method, dcv.email, dcv.token, dcv.token_expires_at
+             FROM dcv JOIN domains ON domains.id = dcv.domain_id
+             JOIN certificates ON certificates.id = dcv.certificate_id
+             WHERE certificates.order_id = ? AND dcv.status = 'approved' ORDER BY dcv.id",
+            [$orderId]
+        );
+        $names = [];
+        $domains = [];
+        foreach ($approved as $row) {
+            $names[$row['dns_name']] = $row;
+            if (!in_array($row['method'], self::HTTP_METHODS, true)) {
+                $domains[$row['base']] = $row; // ファイルによる認証だけは、確認した FQDN にしか通用しない
+            }
+        }
+        foreach ($dcv as $i => $row) {
+            $previous = $domains[$row['base']] ?? $names[$row['dns_name']] ?? null;
+            if ($previous !== null) {
+                $dcv[$i] = ['approved' => true, 'dns_name' => $row['dns_name']] + $previous;
+            }
+        }
+        return $dcv;
     }
 
     /**

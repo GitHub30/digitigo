@@ -34,7 +34,12 @@ final class App
             $response = Response::text("Mock server error: {$e->getMessage()}\n", 500);
         }
         if ($app !== null && $operation->httpLogId !== null) {
-            $app->log->finish($operation, $response, $startedAt);
+            try {
+                $app->log->finish($operation, $response, $startedAt);
+            } catch (Throwable $e) {
+                // 注文などの処理は済んでいるので、記録できなくても結果は返す
+                error_log("certmock: $e");
+            }
         }
         return $response;
     }

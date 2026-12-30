@@ -41,7 +41,7 @@ final class Validation extends Handler
         if (Names::isPublicIp($name)) {
             throw new ApiError(-19);
         }
-        if (Names::isIp($name) || preg_match('/^[a-z0-9-]+$/', $name)) {
+        if (Names::isIp($name) || preg_match('/^[a-z0-9-]+$/D', $name)) {
             throw new ApiError(-37);
         }
         if (!Names::isFqdn($name)) {
@@ -70,10 +70,14 @@ final class Validation extends Handler
     {
         [$order, $certificate] = $this->locateOpen();
         $rows = [];
+        $pending = [];
         foreach ($this->orders->dcv($certificate['id']) as $dcv) {
             $rows[$dcv['dns_name']] = $dcv;
+            if ($dcv['status'] !== 'approved') {
+                $pending[] = $dcv['dns_name'];
+            }
         }
-        foreach ($this->requestedChanges($order, array_keys($rows)) as [$name, $method, $email]) {
+        foreach ($this->requestedChanges($order, $pending) as [$name, $method, $email]) {
             $name = strtolower($name);
             $isList = $this->params->has('domainNames');
             if (!isset($rows[$name])) {
@@ -182,16 +186,19 @@ final class Validation extends Handler
 
     /**
      * @param array<string,mixed> $order
-     * @param array<int,string> $names 注文に含まれるドメイン
+     * @param array<int,string> $pending 認証が済んでいないドメイン。マルチドメイン以外では、これらすべてが対象になる
      * @return array<int,array{0:string, 1:string, 2:string}> [ドメイン, 新しい方法, メールアドレス]
      */
-    private function requestedChanges(array $order, array $names): array
+    private function requestedChanges(array $order, array $pending): array
     {
         if ($order['kind'] !== 'multi') {
             $method = $this->params->need('newMethod');
+            if ($pending === []) {
+                throw new ApiError(-47);
+            }
             return array_map(
                 fn (string $name): array => [$name, $method, $this->params->get('newDCVEmailAddress')],
-                $names
+                $pending
             );
         }
         if (!$this->params->has('domainNames')) {

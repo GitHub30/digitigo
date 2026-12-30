@@ -19,30 +19,38 @@ final class OrderInfo extends Handler
         return Response::json($this->details($this->order($orderId)));
     }
 
+    /** 注文が増えても待たされないよう、絞り込みと並べ替えを先に済ませ、詳細は応答に載せる分だけを調べる。 */
     public function index(): Response
     {
-        $orders = [];
-        foreach ($this->app->db->all("SELECT * FROM orders WHERE provider = 'digicert' ORDER BY id") as $row) {
-            $order = $this->listItem(Orders::decode($row));
-            if ($this->matchesFilters($order)) {
-                $orders[] = $order;
-            }
-        }
-        $sort = (string) ($this->request->query['sort'] ?? '');
-        $key = ltrim($sort, '-');
-        if (in_array($key, ['id', 'date_created', 'status'], true)) {
-            usort($orders, static fn (array $a, array $b): int => [$a[$key], $a['id']] <=> [$b[$key], $b['id']]);
+        $rows = $this->app->db->all(
+            "SELECT orders.*, certificates.common_name, certificates.dns_names
+             FROM orders JOIN certificates ON certificates.id = orders.certificate_id
+             WHERE orders.provider = 'digicert' ORDER BY orders.id"
+        );
+        $orders = array_values(array_filter(array_map([Orders::class, 'decode'], $rows), [$this, 'matchesFilters']));
+        $sort = $this->request->query['sort'] ?? '';
+        $key = is_string($sort) ? ltrim($sort, '-') : '';
+        $column = ['id' => 'id', 'date_created' => 'created_at', 'status' => 'status'][$key] ?? null;
+        if ($column !== null) {
+            usort($orders, static fn (array $a, array $b): int => [$a[$column], $a['id']] <=> [$b[$column], $b['id']]);
             $orders = $sort === $key ? $orders : array_reverse($orders);
         }
         [$orders, $page] = $this->paginate($orders, 5000);
-        return Response::json(['orders' => $orders, 'page' => $page]);
+        $renewed = array_column($this->app->db->all(
+            "SELECT renewal_of FROM orders WHERE renewal_of IS NOT NULL AND status NOT IN ('rejected', 'canceled')"
+        ), 'renewal_of');
+        $renewed = array_fill_keys($renewed, true);
+        return Response::json([
+            'orders' => array_map(fn (array $order): array => $this->listItem($order, isset($renewed[$order['id']])), $orders),
+            'page' => $page,
+        ]);
     }
 
     /** 指定した期間に状態が変わった注文。 */
     public function statusChanges(): Response
     {
         $query = $this->request->query;
-        $range = is_array($query['filters'] ?? null) ? (string) ($query['filters']['status_last_updated'] ?? '') : '';
+        $range = $this->filters()['status_last_updated'] ?? '';
         if ($range !== '') {
             // 本物は MDT、モックは UTC として解釈する
             [$start, $end] = array_pad(explode('...', $range, 2), 2, '');
@@ -334,7 +342,7 @@ final class OrderInfo extends Handler
     }
 
     /** @param array<string,mixed> $order @return array<string,mixed> */
-    private function listItem(array $order): array
+    private function listItem(array $order, bool $isRenewed): array
     {
         $certificate = $this->orders->certificate((int) $order['certificate_id']);
         $product = Products::find($order['product']);
@@ -357,7 +365,7 @@ final class OrderInfo extends Handler
                 'days_remaining' => self::daysRemaining($certificate),
             ] : []) + ['signature_hash' => $certificate['signature_hash']],
             'status' => $order['status'],
-            'is_renewed' => $this->renewedBy($order['id']) !== null,
+            'is_renewed' => $isRenewed,
             'date_created' => self::iso($order['created_at']),
             'organization' => array_intersect_key($organization, ['id' => 1, 'name' => 1]),
             'validity_years' => $order['params']['order_validity']['years'] ?? (int) ceil($order['term_days'] / 366),
@@ -371,26 +379,28 @@ final class OrderInfo extends Handler
         ];
     }
 
-    /** filters[...] による絞り込み。対応していない項目は無視する。 @param array<string,mixed> $order */
-    private function matchesFilters(array $order): bool
+    /** filters[...] に指定された値。 @return array<string,string> */
+    private function filters(): array
     {
         $filters = $this->request->query['filters'] ?? [];
-        if (!is_array($filters)) {
-            return true;
-        }
-        $names = array_merge([$order['certificate']['common_name']], $order['certificate']['dns_names']);
+        return is_array($filters) ? array_filter($filters, 'is_string') : [];
+    }
+
+    /** filters[...] による絞り込み。対応していない項目は無視する。 @param array<string,mixed> $order index() で取り出した行 */
+    private function matchesFilters(array $order): bool
+    {
         $values = [
             'id' => [$order['id']],
             'status' => [$order['status']],
-            'common_name' => [$order['certificate']['common_name']],
-            'domain_name' => $names,
-            'search' => [$order['certificate']['common_name']],
-            'product_name_id' => [$order['product_name_id']],
-            'organization_id' => [$order['organization']['id'] ?? ''],
-            'certificate_id' => [$order['certificate']['id']],
+            'common_name' => [$order['common_name']],
+            'domain_name' => array_merge([$order['common_name']], $order['dns_names']),
+            'search' => [$order['common_name']],
+            'product_name_id' => [$order['product']],
+            'organization_id' => [$order['organization_id'] ?? ''],
+            'certificate_id' => [$order['certificate_id']],
         ];
-        foreach (array_intersect_key($filters, $values) as $name => $filter) {
-            $filter = strtolower((string) $filter);
+        foreach (array_intersect_key($this->filters(), $values) as $name => $filter) {
+            $filter = strtolower($filter);
             $isPartial = strncmp($filter, '%', 1) === 0; // 先頭に % を付けると部分一致になる
             foreach ($values[$name] as $value) {
                 $value = strtolower((string) $value);

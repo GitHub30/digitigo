@@ -37,6 +37,12 @@ function contains(string $needle, string $haystack): void
     check(strpos($haystack, $needle) !== false, "「{$needle}」が含まれていません: " . substr($haystack, 0, 500));
 }
 
+function lacks(string $needle, string $haystack, string $label = ''): void
+{
+    $position = strpos($haystack, $needle);
+    check($position === false, ltrim("$label ") . "「{$needle}」が含まれています: " . substr($haystack, max(0, (int) $position - 100), 300));
+}
+
 /** モックからの応答 */
 final class Reply
 {
@@ -51,6 +57,17 @@ final class Reply
         $this->status = $status;
         $this->headers = $headers;
         $this->body = $body;
+    }
+
+    /** @param array<int,string> $lines 「名前: 値」の行 @return array<string,string> */
+    public static function headers(array $lines): array
+    {
+        $headers = [];
+        foreach ($lines as $line) {
+            [$name, $value] = explode(':', $line, 2) + [1 => ''];
+            $headers[strtolower($name)] = trim($value);
+        }
+        return $headers;
     }
 
     /** @return array<int|string,mixed> */
@@ -88,22 +105,14 @@ final class Server
     private string $root;
     /** @var resource */
     private $process;
+    /** server.log のうち、errors() で返し終えた長さ */
+    private int $read = 0;
 
     public function __construct()
     {
         $this->root = sys_get_temp_dir() . '/certmock-test-' . bin2hex(random_bytes(6));
-        // ドキュメントルートの直下と foo/bar の両方に設置する
-        foreach ([$this->root, "{$this->root}/foo/bar"] as $dir) {
-            mkdir("$dir/data", 0700, true);
-            self::copy(dirname(__DIR__) . '/lib', "$dir/lib");
-            foreach (['index.cgi', 'admin.php', 'router.php'] as $file) {
-                copy(dirname(__DIR__) . "/$file", "$dir/$file");
-            }
-            foreach (['index.php', 'mock.php', 'dummy.cgi'] as $file) {
-                copy(dirname(__DIR__) . '/index.cgi', "$dir/$file");
-            }
-            copy(dirname(__DIR__) . '/admin.php', "$dir/admin.cgi");
-        }
+        $this->install('');
+        $this->install('/foo/bar');
         $socket = stream_socket_server('tcp://127.0.0.1:0');
         $address = (string) stream_socket_get_name($socket, false);
         fclose($socket);
@@ -133,10 +142,78 @@ final class Server
         self::remove($this->root);
     }
 
+    /** モックを設置する。 @param string $directory ドキュメントルートからのパス。例: /foo/bar */
+    public function install(string $directory): void
+    {
+        $dir = $this->root . $directory;
+        mkdir("$dir/data", 0700, true);
+        self::copy(dirname(__DIR__) . '/lib', "$dir/lib");
+        foreach (['index.cgi', 'admin.php', 'router.php', '.htaccess'] as $file) {
+            copy(dirname(__DIR__) . "/$file", "$dir/$file");
+        }
+        foreach (['index.php', 'mock.php', 'dummy.cgi'] as $file) {
+            copy(dirname(__DIR__) . '/index.cgi', "$dir/$file");
+        }
+        copy(dirname(__DIR__) . '/admin.php', "$dir/admin.cgi");
+    }
+
+    /** ドキュメントルートからのパスにファイルを作る。ディレクトリもなければ作る。 */
+    public function write(string $path, string $contents): void
+    {
+        $file = $this->root . $path;
+        if (!is_dir(dirname($file))) {
+            mkdir(dirname($file), 0700, true);
+        }
+        file_put_contents($file, $contents);
+    }
+
+    /** foo/bar に設置したモックのデータベース */
+    public function databaseFile(): string
+    {
+        return "{$this->root}/foo/bar/data/mock.sqlite";
+    }
+
+    /**
+     * 期限切れやデータの破損など、API からは作れない状態を用意する。
+     *
+     * @param array<int,string|int> $params
+     */
+    public function sql(string $sql, array $params = []): void
+    {
+        $db = new PDO("sqlite:{$this->databaseFile()}", null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 5]);
+        $db->prepare($sql)->execute($params);
+    }
+
+    /** foo/bar の index.cgi を、Web サーバーが CGI として起動するときと同じように、PHP の CLI で実行する。 */
+    public function cgi(string $method, string $path, string $contentType, string $body): Reply
+    {
+        $directory = "{$this->root}/foo/bar";
+        $process = proc_open(
+            [PHP_BINARY, "$directory/index.cgi"],
+            [['pipe', 'r'], ['pipe', 'w'], ['file', "{$this->root}/server.log", 'a']],
+            $pipes,
+            $directory,
+            [
+                'GATEWAY_INTERFACE' => 'CGI/1.1', 'REQUEST_METHOD' => $method, 'SCRIPT_NAME' => '/foo/bar/index.cgi',
+                'PATH_INFO' => $path, 'QUERY_STRING' => '', 'CONTENT_TYPE' => $contentType,
+                'CONTENT_LENGTH' => (string) strlen($body), 'HTTP_HOST' => 'localhost', 'HTTP_X_DC_DEVKEY' => Mock::API_KEY,
+            ]
+        );
+        fwrite($pipes[0], $body);
+        fclose($pipes[0]);
+        [$head, $body] = explode("\r\n\r\n", (string) stream_get_contents($pipes[1]), 2) + [1 => ''];
+        proc_close($process);
+        $lines = explode("\r\n", $head);
+        check(preg_match('/^Status: (\d+)/', $lines[0], $m) === 1, "CGI の応答ではありません: $head");
+        return new Reply((int) $m[1], Reply::headers(array_slice($lines, 1)), $body);
+    }
+
+    /** サーバーに記録された警告とエラー。一度返したものは、次からは返さない。 */
     public function errors(): string
     {
-        $lines = file("{$this->root}/server.log") ?: [];
-        return implode('', preg_grep('/certmock|PHP (?:Warning|Notice|Deprecated|Fatal|Parse)/', $lines) ?: []);
+        $log = (string) file_get_contents("{$this->root}/server.log", false, null, $this->read);
+        $this->read += strlen($log);
+        return implode("\n", preg_grep('/certmock|PHP (?:Warning|Notice|Deprecated|Fatal|Parse)/', explode("\n", $log)) ?: []);
     }
 
     private static function copy(string $from, string $to): void
@@ -159,7 +236,6 @@ final class Server
 /** モックのクライアント */
 final class Mock
 {
-    private const CSRF = '0123456789abcdef0123456789abcdef';
     /** 設定の初期値 */
     private const SETTINGS = [
         'issue_delay_dv' => '', 'issue_delay_ov' => '', 'issue_delay_ev' => '', 'max_cert_days' => '199', 'log_limit' => '5000',
@@ -178,6 +254,7 @@ final class Mock
     public string $url;
     /** 管理画面の URL */
     public string $adminUrl;
+    private string $adminToken = '';
 
     public function __construct(string $url, string $adminFile = 'admin.php')
     {
@@ -185,19 +262,18 @@ final class Mock
         $this->adminUrl = dirname($this->url) . "/$adminFile";
     }
 
-    /** @param array<int,string> $headers */
-    public function send(string $method, string $url, string $body = '', array $headers = []): Reply
+    /**
+     * @param array<int,string> $headers
+     * @param array<string,mixed> $options HTTP コンテキストオプション
+     */
+    public function send(string $method, string $url, string $body = '', array $headers = [], array $options = []): Reply
     {
-        $stream = fopen($url, 'rb', false, stream_context_create(['http' => [
+        $stream = fopen($url, 'rb', false, stream_context_create(['http' => $options + [
             'method' => $method, 'content' => $body, 'header' => $headers, 'ignore_errors' => true, 'follow_location' => 0,
             'timeout' => 30,
         ]]));
         $received = stream_get_meta_data($stream)['wrapper_data'];
-        $fields = [];
-        foreach (array_slice($received, 1) as $line) {
-            [$name, $value] = explode(':', $line, 2) + [1 => ''];
-            $fields[strtolower($name)] = trim($value);
-        }
+        $fields = Reply::headers(array_slice($received, 1));
         return new Reply((int) explode(' ', $received[0])[1], $fields, (string) stream_get_contents($stream));
     }
 
@@ -283,19 +359,30 @@ final class Mock
         return $this->send('GET', "{$this->adminUrl}?" . http_build_query($query));
     }
 
-    /**
-     * 管理画面のボタンを押す。
-     *
-     * @param array<string,string|int> $fields
-     */
-    public function adminPost(string $action, array $fields = [], string $csrf = self::CSRF): Reply
+    /** 管理画面のフォームに埋め込まれている値 */
+    public function adminToken(): string
     {
-        return $this->send(
-            'POST',
-            $this->adminUrl,
-            http_build_query(['action' => $action, 'csrf' => $csrf] + $fields),
-            ['Content-Type: application/x-www-form-urlencoded', 'Cookie: certmock_csrf=' . self::CSRF]
-        );
+        if ($this->adminToken === '') {
+            $page = $this->admin(['page' => 'settings'])->body;
+            check(preg_match('/name="csrf" value="(\w+)"/', $page, $m) === 1, '管理画面のフォームに csrf がありません');
+            $this->adminToken = $m[1];
+        }
+        return $this->adminToken;
+    }
+
+    /** 管理画面のボタンを押す。 @param array<string,string|int> $fields */
+    public function adminPost(string $action, array $fields = []): Reply
+    {
+        $body = http_build_query(['action' => $action, 'csrf' => $this->adminToken()] + $fields);
+        return $this->send('POST', $this->adminUrl, $body, ['Content-Type: application/x-www-form-urlencoded']);
+    }
+
+    /** 管理画面に表示される注文の状態。例: 発行済み @param int|string $orderId */
+    public function status($orderId): string
+    {
+        $page = $this->admin(['page' => 'order', 'id' => $orderId])->body;
+        check(preg_match('#状態</th><td><span class="badge \w+">([^<]+)</span>#', $page, $m) === 1, "注文 {$orderId} の画面に状態がありません");
+        return $m[1];
     }
 
     /**
@@ -338,12 +425,14 @@ function privateKey(string $name)
     return $keys[$name];
 }
 
-/** @param array<int,string> $names SAN に入れる名前 */
+/** @param array<int,string> $names SAN に入れる名前。合わせて 127 バイトまで */
 function csr(string $commonName, array $names = [], string $key = 'ec'): string
 {
     $file = (string) tempnam(sys_get_temp_dir(), 'csr');
-    $san = implode(',', array_map(static fn (string $name): string => "DNS:$name", $names));
-    file_put_contents($file, "[req]\ndistinguished_name=dn\n[dn]\n[san]\nsubjectAltName=$san\n");
+    // 「DNS:名前」と書くと、OpenSSL が改行などを取り除いてしまう
+    $san = implode('', array_map(static fn (string $name): string => "\x82" . chr(strlen($name)) . $name, $names));
+    $der = bin2hex("\x30" . chr(strlen($san)) . $san);
+    file_put_contents($file, "[req]\ndistinguished_name=dn\n[dn]\n[san]\nsubjectAltName=DER:$der\n");
     $options = ['config' => $file, 'digest_alg' => 'sha256'] + ($names !== [] ? ['req_extensions' => 'san'] : []);
     $private = privateKey($key);
     $csr = openssl_csr_new(['commonName' => $commonName], $private, $options);

@@ -26,10 +26,42 @@ return [
         }
     },
 
+    '途中に lib や data という名前のディレクトリがあっても動く' => function (Mock $mock, ?Server $server): void {
+        if ($server === null) {
+            throw new Skipped('動作中のサーバーにはファイルを追加しない');
+        }
+        foreach (['/apps/tests/mock', '/apps/data/lib', '/apps/.sandbox'] as $directory) {
+            $server->install($directory);
+            $installed = new Mock("{$server->url}$directory/index.cgi");
+            same(200, $installed->digicert('GET', 'order/certificate')->status, $installed->url);
+            same(200, $installed->admin()->status, $installed->adminUrl);
+            foreach (['data/mock.sqlite', 'lib/schema.sql', 'lib/Admin/views/home.php'] as $file) {
+                same(404, $installed->send('GET', "{$server->url}$directory/$file")->status, "$directory/$file");
+            }
+        }
+    },
+
+    'CGI として起動しても動く' => function (Mock $mock, ?Server $server): void {
+        if ($server === null) {
+            throw new Skipped('動作中のサーバーのファイルは直接実行できない');
+        }
+        $reply = $server->cgi('POST', '/!AutoApplySSL', 'application/x-www-form-urlencoded', http_build_query(
+            ['product' => 488, 'csr' => csr('cgi.example.com')] + Mock::LOGIN + Mock::sectigoDefaults()
+        ));
+        same([200, 'text/plain; charset=UTF-8', '0'], [$reply->status, $reply->headers['content-type'], $reply->lines()[0]]);
+        same('審査中', $mock->status($reply->lines()[1]));
+        $server->cgi('GET', '/order/certificate/1', '', '')->isError(404, 'not_found|order');
+    },
+
     '本物のベースパスが付いていても受け付ける' => function (Mock $mock): void {
         same(200, $mock->digicert('GET', 'services/v2/order/certificate')->status);
         $reply = $mock->sectigo('products/!GetDCVEmailAddressList', ['domainName' => 'example.com']);
         same('0', $reply->lines()[0]);
+    },
+
+    '符号化した URL でも受け付ける' => function (Mock $mock): void {
+        same(200, $mock->digicert('GET', '%6Frder/certificate')->status);
+        same('0', $mock->sectigo('%21GetDCVEmailAddressList', ['domainName' => 'example.com'])->lines()[0]);
     },
 
     '存在しないパスは 404 になる' => function (Mock $mock): void {
@@ -43,6 +75,36 @@ return [
         foreach (['data/mock.sqlite', 'data/.gitignore', 'lib/schema.sql', 'lib/bootstrap.php'] as $file) {
             $status = $mock->send('GET', dirname($mock->url) . "/$file")->status;
             check(in_array($status, [403, 404], true), "{$file} に接続できます（HTTP {$status}）。Web サーバーの設定で拒否してください");
+        }
+    },
+
+    '内蔵サーバーでは、URL の書き方を変えても非公開のファイルを読めない' => function (Mock $mock, ?Server $server): void {
+        if ($server === null) {
+            throw new Skipped('router.php は内蔵サーバーでだけ使われる');
+        }
+        $paths = [
+            '/%64ata/mock.sqlite', '//data//mock.sqlite', '/./data/mock.sqlite', '/lib/../data/mock.sqlite',
+            '/data%5Cmock.sqlite', '/data%00/mock.sqlite', '/index.cgi%00.php', '/.htaccess', '/%2ehtaccess',
+        ];
+        // macOS や Windows では、どれも data と同じディレクトリを指す
+        foreach (['DATA', 'data.', 'data::$INDEX_ALLOCATION'] as $alias) {
+            $server->write("/foo/bar/$alias/file.txt", 'x');
+            $paths[] = "/$alias/file.txt";
+        }
+        $proxy = ['request_fulluri' => true]; // リクエスト行に URL 全体を書く、プロキシ宛ての形式
+        foreach ($paths as $path) {
+            $url = "{$server->url}/foo/bar$path";
+            same(404, $mock->send('GET', $url)->status, $path);
+            same(404, $mock->send('GET', $url, '', [], $proxy)->status, "GET $url");
+        }
+        same('EV', $mock->send('GET', "{$mock->url}/product/ssl_ev_basic", '', ['X-DC-DEVKEY: x'], $proxy)->json()['validation_type']);
+    },
+
+    'API の応答をブラウザーで開いても、Web ページとして動かない' => function (Mock $mock): void {
+        $replies = [$mock->sectigo('!NoSuchOperation', []), $mock->digicert('GET', 'product'), $mock->send('GET', $mock->url)];
+        foreach ($replies as $reply) {
+            same('nosniff', $reply->headers['x-content-type-options']);
+            contains('sandbox', $reply->headers['content-security-policy']);
         }
     },
 ];

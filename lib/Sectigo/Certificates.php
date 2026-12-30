@@ -43,7 +43,8 @@ final class Certificates extends Handler
             throw new ApiError(-4, 'responseEncoding');
         }
         $mimeType = $this->params->get('responseMimeType') ?: 'text/plain';
-        if (!preg_match('#^[\w.+-]+/[\w.+-]+$#', $mimeType)) {
+        // 応答には利用者の書いた文字列も載るので、ブラウザーがページやスクリプトとして開く形式は断る
+        if (!preg_match('#^[\w.+-]+/[\w.+-]+$#D', $mimeType) || preg_match('#html|xml|xsl|svg|script|^multipart/|^message/#i', $mimeType)) {
             throw new ApiError(-4, 'responseMimeType');
         }
         $this->params->choice('behaviourVersion', ['0', '1'], '0');
@@ -200,6 +201,11 @@ final class Certificates extends Handler
     {
         $code = $this->params->choice('codeReason', array_map('strval', array_keys(self::REASONS)), '0');
         [$order, $certificate] = $this->locate('orderNumber', 'certificateID', 'serialNumber');
+        if ($order['status'] === 'reissue_pending' && $order['kind'] !== 'multi' && $this->params->has('orderNumber')) {
+            // 再発行の審査中は、番号の指す審査中の証明書ではなく、差し替えられる側の有効な証明書を失効する
+            $current = $this->orders->certificate((int) $order['certificate_id']);
+            $certificate = $current['status'] === 'issued' ? $current : $certificate;
+        }
         if ($certificate['status'] === 'revoked') {
             throw new ApiError(-21);
         }
@@ -211,8 +217,7 @@ final class Certificates extends Handler
         }
         $reason = rtrim(self::REASONS[$code] . ': ' . $this->params->get('revocationReason'), ': ');
         if ($certificate['status'] === 'issued') {
-            $isLatest = $certificate['id'] === $this->orders->latestCertificate($order['id'])['id'];
-            $this->orders->revoke($certificate['id'], $isLatest, $reason);
+            $this->orders->revoke($certificate['id'], $reason);
         } else {
             $this->orders->close($certificate['id'], 'rejected', $reason);
         }

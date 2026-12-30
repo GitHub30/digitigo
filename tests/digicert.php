@@ -15,6 +15,21 @@ $issued = static function (Mock $mock, string $name, array $params = []): array 
     return [$order['id'], $order['certificate_id']];
 };
 
+/** 承認を省いて再発行を申請する。 @param array<int,string> $names 先頭が common_name @return array<string,mixed> 応答 */
+$reissue = static function (Mock $mock, int $orderId, array $names, string $dcvMethod = 'dns-txt-token'): array {
+    $reply = $mock->digicert('POST', "order/certificate/$orderId/reissue", [
+        'skip_approval' => true, 'dcv_method' => $dcvMethod, 'certificate' => [
+            'common_name' => $names[0], 'dns_names' => $names, 'signature_hash' => 'sha256', 'csr' => csr($names[0], [], 'new'),
+        ],
+    ]);
+    same(201, $reply->status, $reply->body);
+    return $reply->json();
+};
+
+/** 組織認証（OV）の状態。まだ提出していなければ空 @return array<int,string> */
+$organizationStatus = static fn (Mock $mock, int $id): array
+    => array_column($mock->digicert('GET', "organization/$id/validation")->json()['validations'], 'status');
+
 return [
     '認証と本文のエラー' => function (Mock $mock): void {
         $mock->digicert('GET', 'order/certificate', null, '')->isError(401, 'access_denied|invalid_api_key');
@@ -27,6 +42,28 @@ return [
         $mock->settings(['digicert_api_key' => 'the-right-key', 'digicert_any_key' => '0']);
         $mock->digicert('GET', 'order/certificate')->isError(401, 'access_denied|invalid_api_key');
         same(200, $mock->digicert('GET', 'order/certificate', null, 'the-right-key')->status);
+    },
+
+    '数字で始まるだけの ID は受け付けない' => function (Mock $mock, ?Server $server) use ($info): void {
+        $order = $mock->digicertOrder('ssl_basic', ['id.example.com']);
+        $other = $mock->digicertOrder('ssl_basic', ['id.example.com'], ['skip_approval' => true]);
+        $ids = [
+            'order/certificate' => $order['id'], 'request' => $order['requests'][0]['id'],
+            'domain' => $other['domains'][0]['id'], 'organization' => $info($mock, $order['id'])['organization']['id'],
+        ];
+        foreach ($ids as $path => $id) {
+            same(200, $mock->digicert('GET', "$path/$id")->status, $path);
+            same(404, $mock->digicert('GET', "$path/{$id}xyz")->status, $path);
+            if ($server !== null) { // nginx の設定によっては、末尾の改行がモックに届かない
+                same(404, $mock->digicert('GET', "$path/$id%0A")->status, $path);
+            }
+        }
+        foreach ([0, -1, '12x'] as $id) {
+            $mock->digicert('POST', 'order/certificate/ssl_basic', [
+                'certificate' => ['common_name' => 'id.example.com', 'signature_hash' => 'sha256', 'csr' => csr('id.example.com')],
+                'order_validity' => ['years' => 1], 'organization' => ['id' => $id],
+            ])->isError(400, 'invalid_value:organization.id');
+        }
     },
 
     '不足している項目はまとめて報告する' => function (Mock $mock): void {
@@ -273,6 +310,48 @@ return [
         same(200, $mock->digicert('GET', "certificate/$firstCertificate/download/format/pem_all")->status);
     },
 
+    '再発行: 認証済みのドメインだけなら、check-dcv で発行される' => function (Mock $mock) use ($info, $issued, $reissue): void {
+        [$id] = $issued($mock, 'same.example.com');
+        $certificate = $reissue($mock, $id, ['same.example.com'])['certificate_id'];
+        same(['approved'], array_column(
+            $mock->digicert('GET', "order/certificate/$id/validation")->json()['dns_name_validations'],
+            'status'
+        ));
+        same('reissue_pending', $info($mock, $id)['status']);
+        same('issued', $mock->digicert('PUT', "order/certificate/$id/check-dcv")->json()['order_status']);
+        same(['issued', $certificate], [$info($mock, $id)['status'], $info($mock, $id)['certificate']['id']]);
+    },
+
+    '再発行: ファイルによる認証は、確認した名前にしか引き継がれない' => function (Mock $mock) use ($issued, $reissue): void {
+        $domain = 'f' . bin2hex(random_bytes(4)) . '.example';
+        [$id] = $issued($mock, $domain, ['dcv_method' => 'http-token']);
+        $statuses = static fn (): array => array_column(
+            $mock->digicert('GET', "order/certificate/$id/validation")->json()['dns_name_validations'],
+            'status'
+        );
+        $reissue($mock, $id, [$domain, "*.$domain", "sub.$domain"]);
+        same(['approved', 'unapproved', 'unapproved'], $statuses());
+        $page = $mock->admin(['page' => 'order', 'id' => $id])->body;
+        same([1, 2], [substr_count($page, '<code>http-token</code>'), substr_count($page, '<code>dns-txt-token</code>')]);
+
+        // DNS で確認したドメインの認証は、その下の新しい名前にも引き継がれる
+        same('issued', $mock->digicert('PUT', "order/certificate/$id/check-dcv")->json()['order_status']);
+        $reissue($mock, $id, [$domain, "new.$domain"]);
+        same(['approved', 'approved'], $statuses());
+    },
+
+    '再発行の審査中でも、契約期間が過ぎれば期限切れになる' => function (Mock $mock, ?Server $server) use ($info, $issued, $reissue): void {
+        if ($server === null) {
+            throw new Skipped('動作中のサーバーのデータは書き換えない');
+        }
+        [$id] = $issued($mock, 'term.example.com');
+        $reissue($mock, $id, ['term.example.com']);
+        $server->sql('UPDATE orders SET term_end = ? WHERE id = ?', [time() - 1, $id]);
+        same('expired', $info($mock, $id)['status']);
+        contains('契約期間の終了', $mock->admin(['page' => 'order', 'id' => $id])->body);
+        $mock->digicert('PUT', "order/certificate/$id/check-dcv")->isError(400, 'order_not_pending');
+    },
+
     '再発行と新規注文のキャンセル' => function (Mock $mock) use ($info, $issued): void {
         [$id] = $issued($mock, 'cancel.example.com');
         $reply = $mock->digicert('POST', "order/certificate/$id/reissue", ['skip_approval' => true, 'certificate' => [
@@ -290,7 +369,7 @@ return [
             ->isError(400, 'order_not_pending');
     },
 
-    '失効: 注文全体と、証明書 1 枚' => function (Mock $mock) use ($info, $issued): void {
+    '失効: 注文全体と、証明書 1 枚' => function (Mock $mock) use ($info, $issued, $reissue): void {
         [$id, $certificate] = $issued($mock, 'revoke.example.com');
         $reply = $mock->digicert('PUT', "order/certificate/$id/revoke", ['comments' => '不要になった']);
         same([201, 'revoke', 'pending'], [$reply->status, $reply->json()['type'], $reply->json()['status']]);
@@ -303,6 +382,9 @@ return [
         same(204, $mock->digicert('PUT', "request/{$reply->json()['id']}/status", ['status' => 'approved'])->status);
         same('issued', $info($mock, $id)['status']);
         $mock->digicert('PUT', "certificate/$certificate/revoke")->isError(400, 'certificate_not_eligible_for_revocation');
+        $reissue($mock, $id, ['revoke.example.com']);
+        $mock->press('reject', $id);
+        same('issued', $info($mock, $id)['status']);
 
         [$other] = $issued($mock, 'revoke2.example.com');
         $body = ['skip_approval' => true, 'revocation_reason' => 'superseded'];
@@ -335,8 +417,25 @@ return [
         same([$id], $find(http_build_query(['filters' => ['search' => '%' . substr($name, 0, 13)]])));
         same([], $find(http_build_query(['filters' => ['common_name' => $name, 'status' => 'revoked']])));
         same([$id], $find('sort=-id&limit=1'));
+        $order = $mock->digicertOrder('ssl_dv_geotrust_flex', [$name], ['renewal_of_order_id' => $id]);
+        $renewal = $order['id'];
+        same([$renewal, $id], $find('sort=-id&limit=2'));
+        same([$id], $find('sort=-date_created&limit=1&offset=1'));
+        same([$id, $renewal], $find("sort=id&filters[common_name]=$name"));
+        same([$renewal, $id], $find("sort=-status&filters[domain_name]=$name")); // needs_approval > issued
+        same(200, $mock->digicert('GET', 'order/certificate?limit=1&sort[]=id&filters[status][]=issued&filters[id][]=1')->status);
+
+        $list = $mock->digicert('GET', "order/certificate?filters[common_name]=$name")->json();
+        same([[true, false], 2], [array_column($list['orders'], 'is_renewed'), $list['page']['total']]);
+        $mock->digicert('PUT', "request/{$order['requests'][0]['id']}/status", ['status' => 'rejected']);
+        same([['is_renewed' => false]], array_map(
+            static fn (array $row): array => ['is_renewed' => $row['is_renewed']],
+            $mock->digicert('GET', "order/certificate?filters[id]=$id")->json()['orders']
+        ));
+
         $changes = $mock->digicert('GET', 'order/certificate/status-changes?minutes=5')->json()['orders'];
-        same([$id, 'issued'], [$changes[0]['order_id'], $changes[0]['status']]);
+        $changes = array_column($changes, 'status', 'order_id');
+        same(['issued', 'rejected'], [$changes[$id], $changes[$renewal]]);
         $mock->digicert('GET', 'order/certificate/status-changes?minutes=99999')->isError(400, 'time_frame_too_long');
     },
 
@@ -387,6 +486,21 @@ return [
         same('active', $mock->digicert('GET', "organization/$id/validation")->json()['validations'][0]['status']);
         $order = $mock->digicertOrder('ssl_basic', ['org.example.com'], $params);
         same('issued', $mock->digicert('PUT', "order/certificate/{$order['id']}/check-dcv")->json()['order_status']);
+    },
+
+    '注文と一緒に提出した組織の認証' => function (Mock $mock) use ($info, $organizationStatus): void {
+        // 注文が却下されれば、自動発行の設定にかかわらず完了しない
+        $mock->settings(['issue_delay_ov' => '0']);
+        $order = $mock->digicertOrder('ssl_basic', ['rejected.example.com']);
+        $id = $info($mock, $order['id'])['organization']['id'];
+        $path = "request/{$order['requests'][0]['id']}/status";
+        same(204, $mock->digicert('PUT', $path, ['status' => 'rejected'])->status);
+        same(['pending'], $organizationStatus($mock, $id));
+
+        // 組織だけで提出し直せば、注文がなくても完了する
+        $body = ['validations' => [['type' => 'ov']]];
+        same(204, $mock->digicert('POST', "organization/$id/validation", $body)->status);
+        same(['active'], $organizationStatus($mock, $id));
     },
 
     '製品の一覧と情報' => function (Mock $mock): void {

@@ -47,7 +47,7 @@ final class Certificates extends Handler
      */
     public function find(string $identifier): array
     {
-        $certificate = preg_match('/^\d{1,18}$/', $identifier) ? $this->orders->certificate((int) $identifier) : null;
+        $certificate = $this->orders->certificate(self::id($identifier));
         if ($certificate === null) {
             $serial = strtoupper(str_replace(':', '', $identifier));
             $certificate = Orders::decode($this->app->db->row('SELECT * FROM certificates WHERE serial = ?', [$serial]));
