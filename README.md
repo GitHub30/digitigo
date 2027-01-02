@@ -8,7 +8,7 @@ DigiCert CertCentral Services API と Sectigo（trust-provider.com）の API の
 
 ## すぐに試す
 
-PHP 7.4 以降と、拡張モジュールの json、openssl、pdo_sqlite が必要です。
+PHP 7.4 以降と、拡張モジュールの json、openssl、pdo_sqlite が必要です。PHP がない場合は、[GitHub Codespaces](#github-codespaces-で動かす) でも試せます。
 
 ```bash
 php -S 127.0.0.1:8080 router.php
@@ -176,6 +176,32 @@ location ~ ^(/foo/bar/[^/]+\.(?:php|cgi))(/.*)?$ {
 ```
 
 `.cgi` のまま動かす場合は、PHP-FPM のプールの設定に `security.limit_extensions = .php .cgi` を加えてください。
+
+### GitHub Codespaces で動かす
+
+リポジトリの「Code」→「Codespaces」→「Create codespace on main」を押すと、Apache と PHP のインストール、`build/index.cgi` の設置、Apache の起動までが自動で行われます（設定は [`.devcontainer/`](.devcontainer/)）。
+
+準備ができると通知が出るので、「Open in Browser」を押すと管理画面が開きます。通知がないときは、ターミナルに表示される URL か、「PORTS」タブにある 8080 番の URL を開いてください。
+
+「すぐに試す」の例は、`openssl` のコマンドから先を、Codespace のターミナルでそのまま実行できます。
+
+Codespace の外から接続する方法は 2 つあります。
+
+- **自分の PC から接続する**: PC で次のコマンドを実行している間は、`http://127.0.0.1:8080/index.cgi` で接続できます（[GitHub CLI](https://cli.github.com/) が必要です）。デスクトップ版の VS Code で Codespace を開いている間も、同じ URL で接続できます。
+
+  ```bash
+  gh codespace ports forward 8080:8080
+  ```
+
+- **ほかのサーバーからも接続する**: 「PORTS」タブで 8080 番を右クリックし、「Port Visibility」を「Public」にします。接続先は、管理画面に表示される URL です。URL を知っている人は誰でも管理画面を操作できるので、使い終わったら「Private」に戻してください。
+
+Codespace は、30 分間操作しないと停止します（初期設定の場合）。再開すると、データを残したまま Apache が起動し、ポートは「Private」に戻ります。コンテナーを作り直す（Rebuild）と、データは消えます。
+
+`lib/` を変更したときは、`build/index.cgi` を作り直してコピーすると反映されます。
+
+```bash
+php build.php && cp build/index.cgi /var/www/html/
+```
 
 ### 公開範囲を制限する
 

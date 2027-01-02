@@ -116,6 +116,13 @@ return [
         check(!is_file($server->path('/old/data/.ht.mock.sqlite')), '新しいデータベースが作られました');
     },
 
+    'プロキシを通しても、外から見える URL を表示する' => function (Mock $mock): void {
+        $url = 'https://mock.example.com' . parse_url($mock->url, PHP_URL_PATH);
+        $headers = ['Host: localhost:8080', 'X-Forwarded-Host: mock.example.com, proxy.example.net', 'X-Forwarded-Proto: https, http'];
+        contains(">$url</code>", $mock->send('GET', $mock->adminUrl, '', $headers)->body);
+        contains("$url/admin\n", $mock->send('GET', $mock->url, '', $headers)->body);
+    },
+
     '本物のベースパスが付いていても受け付ける' => function (Mock $mock): void {
         same(200, $mock->digicert('GET', 'services/v2/order/certificate')->status);
         $reply = $mock->sectigo('products/!GetDCVEmailAddressList', ['domainName' => 'example.com']);

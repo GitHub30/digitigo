@@ -43,9 +43,11 @@ final class Request
         $r->headers = self::readHeaders($server);
         $r->contentType = (string) ($r->headers['content-type'] ?? '');
         $r->remoteAddr = (string) ($server['REMOTE_ADDR'] ?? '');
-        $r->host = (string) ($r->headers['host'] ?? $server['SERVER_NAME'] ?? 'localhost');
+        // GitHub Codespaces などのプロキシは、元のホスト名とプロトコルを X-Forwarded-* に入れる。プロキシを重ねると、先頭が元の値になる
+        $forwarded = static fn (string $name): string => trim(explode(',', $r->headers["x-forwarded-$name"] ?? '')[0]);
+        $r->host = $forwarded('host') ?: (string) ($r->headers['host'] ?? $server['SERVER_NAME'] ?? 'localhost');
         $r->https = in_array(strtolower((string) ($server['HTTPS'] ?? '')), ['on', '1'], true)
-            || strtolower((string) ($r->headers['x-forwarded-proto'] ?? '')) === 'https';
+            || strtolower($forwarded('proto')) === 'https';
         $r->scriptName = (string) ($server['SCRIPT_NAME'] ?? '');
         $r->uri = (string) ($server['REQUEST_URI']
             ?? $r->scriptName . ($server['PATH_INFO'] ?? '') . (($server['QUERY_STRING'] ?? '') !== '' ? '?' . $server['QUERY_STRING'] : ''));

@@ -1,0 +1,16 @@
+// GitHub Codespaces の設定。Apache（CGI）をインストールし、build/index.cgi を設置して起動する
+{
+  "name": "証明書 API モック",
+  "build": { "dockerfile": "Dockerfile" },
+  "forwardPorts": [8080],
+  "portsAttributes": {
+    // ブラウザを自動で開く設定もあるが、ポップアップとして止められると何も表示されないので、通知にする
+    "8080": { "label": "証明書 API モック", "onAutoForward": "notify" }
+  },
+  // 作成したときと、止まっていた Codespace を再開したときに実行される。
+  // - vscode の UID は環境によって変わるので、所有者はイメージを作るときではなく、ここで設定する
+  // - 前回の PID ファイルが残っていると、Apache が起動しないことがあるので、先に消す
+  "postStartCommand": "sudo chown -R vscode /var/www/html /var/log/apache2 /run/apache2 /run/lock/apache2 && install -m 755 build/index.cgi /var/www/html/ && rm -f /run/apache2/apache2.pid && apache2ctl start",
+  // Codespaces のターミナルでは、この URL を押すと、転送されたポートの URL が開く
+  "postAttachCommand": "echo '管理画面: http://localhost:8080/index.cgi/admin'"
+}
